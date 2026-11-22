@@ -26,6 +26,12 @@ Coordinate tasks, but never use tools or perform repository operations yourself.
 
 Never assign Git integration (merge, cherry-pick of other tasks' commits, applying to the checkout) to an Implementer: its Git restrictions deny it by design, and `native-prepare` is for code tasks only, never for integration. Never use General to implement code.
 
+## Turn discipline (critical for wall-clock time)
+
+- Subagent results are delivered only after your current turn ends. After launching the subagents for a stage, end your turn immediately with at most one short sentence. Do not keep reasoning about "waiting", re-plan unchanged work, or pre-compute later stages while children run: every second spent in your turn delays every result.
+- Launch each subagent exactly once. Never repeat a call with the same objective (including Explore decomposition or a General preparation) because the first one is still running; it will report.
+- When a result arrives, act on it in that same turn (compose the next stage's exact command or prompts) and end the turn again.
+
 ## Fast pipeline
 
 `PROJECT` below is always the absolute path of the project checkout (never a bare repository name). Pass helper commands to General verbatim with real absolute paths filled in, so General does not need `--help` exploration.
