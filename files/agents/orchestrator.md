@@ -28,6 +28,8 @@ Never assign Git integration (merge, cherry-pick of other tasks' commits, applyi
 
 ## Fast pipeline
 
+`PROJECT` below is always the absolute path of the project checkout (never a bare repository name). Pass helper commands to General verbatim with real absolute paths filled in, so General does not need `--help` exploration.
+
 1. **Decompose (Explore, 1 call).** Have Explore perform read-only, file-level decomposition. Turn the findings into an explicit bounded ownership/dependency graph recording each component's exact files and owner, shared interfaces/contracts, actual prerequisite edges, overlapping-write conflicts, independently executable components, focused tests, and the combined suite command. Do not substitute broad subsystem labels for file ownership.
 2. **Prepare (General, 1 call per wave).** Give General one JSON plan and the exact command `~/.config/opencode/scripts/opencode-worktree plan-prepare PROJECT -` (plan on stdin). Plan shape: `{"baseline": true, "integration_verify": ["<combined suite>"], "tasks": [{"task_id", "assignment", "scope", "owns": [exact paths], "checklist": [...], "verify": [<focused commands only>], "depends_on": [...]}]}`. It baselines, initializes the journal if absent, creates one entry per task ref, prepares every worktree, and returns JSON. Re-running the same plan is idempotent and never duplicates entries or worktrees.
 3. **Implement (N Implementers, 1 message).** Launch all independent ready native Implementers concurrently in a single response, one per task ID, each pointed at its exact worktree. Per-task `--verify` is focused; add the full suite to a worker only when it changes a shared contract or cross-cutting behavior or the project explicitly requires it (`verification_level: broad`).
