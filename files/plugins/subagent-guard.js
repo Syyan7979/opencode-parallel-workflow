@@ -72,10 +72,20 @@ const short = (record) => `${record.id} (${record.agent}${record.description ? `
 /** The task an Implementer prompt is assigned to: its first task worktree, else its first "task <id>". */
 export function taskKey(prompt) {
   const text = String(prompt ?? "")
+  // An integration fixer (or conflict resolver) works in one integration worktree; it is keyed by
+  // that integration, not by the source tasks its prompt mentions.
+  const integration = text.match(/\/integrations\/([A-Za-z0-9][\w.-]*[A-Za-z0-9])/)
+  if (integration) return `integration:${integration[1]}`
   const worktree = text.match(/\/tasks\/([A-Za-z0-9][\w.-]*[A-Za-z0-9])/)
   if (worktree) return worktree[1]
   const named = text.match(/\btask(?:\s+id)?\s*[`'"]?([A-Za-z0-9][\w.-]*[A-Za-z0-9])/i)
   return named ? named[1] : undefined
+}
+
+/** The integration ID of an `opencode-integrate run PROJECT ID` command. */
+export function integrationId(prompt) {
+  const match = String(prompt ?? "").match(/\bopencode-integrate\s+run\s+(?:"[^"]+"|'[^']+'|\S+)\s+([A-Za-z0-9][\w.-]*)/)
+  return match ? match[1] : undefined
 }
 
 /** Task IDs, branches, and worktree paths named by `--source` in an opencode-integrate command. */
@@ -153,6 +163,14 @@ export async function decide(input, records, isRunning) {
       if (pending.length) {
         return `integration source ${pending.map((record) => record.task ?? record.id).join(", ")} is still being implemented by ` +
           `${pending.map(short).join(", ")}. Launch integration only in the response to the last source's completion notification.`
+      }
+      const id = integrationId(prompt)
+      const fixing = id ? await running(records.filter((record) => record.agent === "implementer" &&
+        typeof record.task === "string" && (record.task === `integration:${id}` || record.task.startsWith(`integration:${id}-r`))),
+      isRunning) : []
+      if (fixing.length) {
+        return `integration ${id} is still being fixed by ${fixing.map(short).join(", ")}. Rerun it only in the response to ` +
+          "that fixer's completion notification."
       }
     }
   }
