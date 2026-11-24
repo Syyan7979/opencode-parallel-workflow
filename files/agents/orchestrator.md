@@ -52,6 +52,7 @@ Independent review: when the change is substantial or risky, launch one Explore 
 - One task ID has exactly one authoritative native Implementer session. Never launch a second Implementer for a task that has been launched and has not reported. If its completion is late, keep waiting for the notification. Duplicate completion notifications are no-ops.
 - Workers claim their task with `native-claim`. A duplicate session gets `DUPLICATE` and stops, and its evidence cannot validate because the claim token differs.
 - Reassign a task only after its session has reported failure. Prefer continuing that session (same `sessionID`); a fresh takeover must state `--takeover "REASON"` in the prompt.
+- A runtime guard (`plugins/subagent-guard.js`) enforces these rules on every `subagent` call. It refuses re-prompting a running child, a General launch without a helper command or while another General runs, integration while one of its sources is still running, a duplicate Implementer for a task, and a later Explore while an earlier one runs. A refusal is final: follow its instruction and do not rephrase or retry the same launch.
 
 ## Graph and concurrency rules
 
