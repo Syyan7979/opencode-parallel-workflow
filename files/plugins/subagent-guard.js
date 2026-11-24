@@ -2,13 +2,18 @@
 //
 // It refuses, as a tool error the model sees, only launches that the pipeline in
 // agents/orchestrator.md already forbids:
-//   - re-prompting a child that is still running (status polling, "cancel", "wait");
+//   - re-prompting a child that is still running (status polling, "cancel", "wait"), or one
+//     that finished after the Orchestrator began writing the current step (its result is
+//     about to be delivered and has not been read yet);
+//   - an Explore or Implementer launch with no actual task ("No work.", "Wait");
 //   - launching General without a helper command, or while another General runs;
 //   - launching integration while an Implementer for one of its sources still runs;
 //   - a second Implementer for a task whose session is running or already reported;
 //   - another Explore, from a later response, while an earlier Explore still runs;
 //   - an identical launch of a child that is still running.
-// Running state is checked live with session.wait (an idle session resolves at once).
+// Running state is checked live with session.wait (an idle session resolves at once);
+// step starts and child completions come from session.step.started and
+// session.execution.* events.
 // Every internal failure fails open: the guard never blocks work because of its own error.
 // This is separate from worker-dispatch.js and does not schedule or dispatch anything.
 import fs from "node:fs"
@@ -16,12 +21,41 @@ import os from "node:os"
 import path from "node:path"
 
 const GUARDED_AGENTS = new Set(["orchestrator"])
-const HELPER = /\bopencode-(?:worktree|integrate|task)\b/
+// A General prompt must contain an actual helper invocation (helper plus subcommand), not
+// just a helper's name: "run the opencode-integrate command after they finish" is a wait.
+const HELPER = new RegExp(String.raw`\bopencode-(?:` +
+  String.raw`worktree\s+(?:baseline|prepare|native-prepare|native-validate|native-claim|plan-prepare|list)` +
+  String.raw`|integrate\s+(?:start|integrate|apply|run|validate|worker-prepare|worker-record|worker-status|worker-recover)` +
+  String.raw`|task\s+(?:init|status|list|recover|add|stage|bind|apply-ops|find|set|note|show))\b`)
 const INTEGRATE = /\bopencode-integrate\s+run\b/
 const BUSY_PROBE_MS = 250
 const STATE = Symbol.for("opencode.subagent-guard.state")
+const EVENTS = Symbol.for("opencode.subagent-guard.events")
+const FINISHED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+const EVENT_TTL_MS = 6 * 60 * 60 * 1000
+// Prompts that carry no task: short and explicitly empty. Real assignments are much longer.
+const EMPTY_TASK = /\b(?:no (?:work|task)\b|nothing to do|avoid this call|do not (?:wait|inspect|do|run)\b[^.]*\banything|stand by|^\s*(?:wait|hold|noop|no-op)\b)/i
 
 const shared = (globalThis[STATE] ??= new Map()) // parent sessionID -> Map(child sessionID -> record)
+// stepStarted: assistantMessageID -> time; finished: child sessionID -> time of last completion.
+const events = (globalThis[EVENTS] ??= { stepStarted: new Map(), finished: new Map(), consumers: 0 })
+
+export function noteEvent(event) {
+  const at = typeof event?.created === "number" ? event.created : Date.now()
+  const data = event?.data ?? {}
+  if (event?.type === "session.step.started" && typeof data.assistantMessageID === "string") {
+    events.stepStarted.set(data.assistantMessageID, at)
+  } else if (FINISHED.includes(event?.type) && typeof data.sessionID === "string") {
+    events.finished.set(data.sessionID, at)
+  } else {
+    return
+  }
+  if (events.stepStarted.size + events.finished.size > 5000) {
+    for (const map of [events.stepStarted, events.finished]) {
+      for (const [key, time] of map) if (at - time > EVENT_TTL_MS) map.delete(key)
+    }
+  }
+}
 
 function childrenOf(parent) {
   let children = shared.get(parent)
@@ -75,7 +109,18 @@ export async function decide(input, records, isRunning) {
       return `session ${short(target)} is still running. Its completion arrives as a <subagent> notification; ` +
         "do not poll, re-prompt, cancel, or ask it to wait. End this response or do other non-overlapping work."
     }
+    const stepStarted = events.stepStarted.get(input.messageID)
+    const finished = events.finished.get(input.sessionID)
+    if (target && stepStarted !== undefined && finished !== undefined && finished > stepStarted) {
+      return `session ${short(target)} finished after you began this response, so you have not read its result yet. ` +
+        "It arrives as a <subagent> notification; read it before sending this session anything."
+    }
     return null // Continuing an idle session (for example with a validation error) is the preferred route.
+  }
+
+  if ((agent === "explore" || agent === "implementer") && prompt.trim().length < 80 && EMPTY_TASK.test(prompt)) {
+    return `this ${agent} launch carries no task ("${prompt.trim()}"). Launch a subagent only with a concrete assignment; ` +
+      "to wait for running work, end this response."
   }
 
   const identical = await running(records.filter((record) =>
@@ -159,6 +204,27 @@ function logRefusal(entry) {
   }
 }
 
+function consumeEvents(ctx) {
+  if (typeof ctx.event?.subscribe !== "function") return
+  let stream
+  try {
+    stream = ctx.event.subscribe({ types: ["session.step.started", ...FINISHED] })
+  } catch {
+    return
+  }
+  if (!stream?.[Symbol.asyncIterator]) return
+  events.consumers += 1
+  ;(async () => {
+    try {
+      for await (const event of stream) noteEvent(event)
+    } catch {
+      // A closed stream only disables the event-based rule (fail open).
+    } finally {
+      events.consumers -= 1
+    }
+  })()
+}
+
 export function createGuard(ctx, { probeMs = BUSY_PROBE_MS } = {}) {
   const isRunning = async (sessionID) => {
     try {
@@ -198,6 +264,7 @@ export default {
   id: "subagent-guard",
   async setup(ctx) {
     if (typeof ctx.tool?.hook !== "function" || typeof ctx.session?.wait !== "function") return
+    consumeEvents(ctx)
     const guard = createGuard(ctx)
     await ctx.tool.hook("execute.before", guard.before)
     await ctx.tool.hook("execute.after", guard.after)
