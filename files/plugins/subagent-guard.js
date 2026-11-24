@@ -33,6 +33,8 @@ const STATE = Symbol.for("opencode.subagent-guard.state")
 const EVENTS = Symbol.for("opencode.subagent-guard.events")
 const FINISHED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
 const EVENT_TTL_MS = 6 * 60 * 60 * 1000
+// No real Explore or Implementer assignment fits in under 12 characters ("x", "No-op").
+const MIN_TASK_CHARS = 12
 // Prompts that carry no task: short and explicitly empty. Real assignments are much longer.
 const EMPTY_TASK = /\b(?:no (?:work|task)\b|nothing to do|avoid this call|do not (?:wait|inspect|do|run)\b[^.]*\banything|stand by|^\s*(?:wait|hold|noop|no-op)\b)/i
 
@@ -118,8 +120,10 @@ export async function decide(input, records, isRunning) {
     return null // Continuing an idle session (for example with a validation error) is the preferred route.
   }
 
-  if ((agent === "explore" || agent === "implementer") && prompt.trim().length < 80 && EMPTY_TASK.test(prompt)) {
-    return `this ${agent} launch carries no task ("${prompt.trim()}"). Launch a subagent only with a concrete assignment; ` +
+  const trimmed = prompt.trim()
+  if ((agent === "explore" || agent === "implementer") &&
+      (trimmed.length < MIN_TASK_CHARS || (trimmed.length < 80 && EMPTY_TASK.test(trimmed)))) {
+    return `this ${agent} launch carries no task ("${trimmed.slice(0, 80)}"). Launch a subagent only with a concrete assignment; ` +
       "to wait for running work, end this response."
   }
 
