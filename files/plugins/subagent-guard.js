@@ -7,7 +7,8 @@
 //     about to be delivered and has not been read yet);
 //   - an Explore or Implementer launch with no actual task ("No work.", "Wait");
 //   - launching General without a helper command, or while another General runs;
-//   - launching integration while an Implementer for one of its sources still runs;
+//   - launching integration while an Implementer for one of its sources, or its integration fixer, still runs;
+//   - applying (`run ... --apply`) while an Explore review is still running;
 //   - a second Implementer for a task whose session is running or already reported;
 //   - another Explore, from a later response, while an earlier Explore still runs;
 //   - an identical launch of a child that is still running.
@@ -28,6 +29,7 @@ const HELPER = new RegExp(String.raw`\bopencode-(?:` +
   String.raw`|integrate\s+(?:start|integrate|apply|run|validate|worker-prepare|worker-record|worker-status|worker-recover)` +
   String.raw`|task\s+(?:init|status|list|recover|add|stage|bind|apply-ops|find|set|note|show))\b`)
 const INTEGRATE = /\bopencode-integrate\s+run\b/
+const APPLY = /\s--apply\b/
 const BUSY_PROBE_MS = 250
 const JUST_FINISHED_MS = 50
 const STATE = Symbol.for("opencode.subagent-guard.state")
@@ -171,6 +173,13 @@ export async function decide(input, records, isRunning) {
       if (fixing.length) {
         return `integration ${id} is still being fixed by ${fixing.map(short).join(", ")}. Rerun it only in the response to ` +
           "that fixer's completion notification."
+      }
+      if (APPLY.test(prompt)) {
+        const reviewing = await running(records.filter((record) => record.agent === "explore"), isRunning)
+        if (reviewing.length) {
+          return `Explore ${reviewing.map(short).join(", ")} is still reviewing. Apply only in the response to a clean review's ` +
+            "notification: run the same command without --apply now if the combined suite has not run yet, or wait."
+        }
       }
     }
   }
