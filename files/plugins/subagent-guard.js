@@ -175,6 +175,13 @@ export async function decide(input, records, isRunning) {
           "that fixer's completion notification."
       }
       if (APPLY.test(prompt)) {
+        // A verification run and its --apply in one call apply before the concurrent review reports.
+        const runs = [...prompt.matchAll(/opencode-integrate\s+run\b[^\n`]*/g)].map((match) => match[0])
+        if (runs.some((command) => !APPLY.test(command)) && runs.some((command) => APPLY.test(command))) {
+          return "this General call verifies and then applies in one go, so it applies before the review reports. " +
+            "Run the verification alone now; send --apply (optionally followed by plan-prepare --next) only in the " +
+            "response to the clean review's notification."
+        }
         const reviewing = await running(records.filter((record) => record.agent === "explore"), isRunning)
         if (reviewing.length) {
           return `Explore ${reviewing.map(short).join(", ")} is still reviewing. Apply only in the response to a clean review's ` +
