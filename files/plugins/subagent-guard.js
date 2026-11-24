@@ -29,6 +29,7 @@ const HELPER = new RegExp(String.raw`\bopencode-(?:` +
   String.raw`|task\s+(?:init|status|list|recover|add|stage|bind|apply-ops|find|set|note|show))\b`)
 const INTEGRATE = /\bopencode-integrate\s+run\b/
 const BUSY_PROBE_MS = 250
+const JUST_FINISHED_MS = 50
 const STATE = Symbol.for("opencode.subagent-guard.state")
 const EVENTS = Symbol.for("opencode.subagent-guard.events")
 const FINISHED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
@@ -233,8 +234,14 @@ export function createGuard(ctx, { probeMs = BUSY_PROBE_MS } = {}) {
   const isRunning = async (sessionID) => {
     try {
       let timer
+      const started = Date.now()
       const busy = new Promise((resolve) => { timer = setTimeout(() => resolve(true), probeMs) })
-      const idle = Promise.resolve(ctx.session.wait({ sessionID })).then(() => false, () => false)
+      const idle = Promise.resolve(ctx.session.wait({ sessionID })).then(() => {
+        // An idle session resolves within a few ms; a later resolution means the child
+        // finished during this probe, possibly before its completion event arrives.
+        if (Date.now() - started >= JUST_FINISHED_MS) noteEvent({ type: FINISHED[0], created: Date.now(), data: { sessionID } })
+        return false
+      }, () => false)
       const result = await Promise.race([idle, busy])
       clearTimeout(timer)
       return result
