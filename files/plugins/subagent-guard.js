@@ -1,6 +1,7 @@
 // Refuses the few Orchestrator subagent calls that waste a whole round trip, and Implementer test
 // commands that could hang the run:
-//   - re-prompting a child that is still running (polling; its notification arrives on its own),
+//   - re-prompting a child that is still running, or that finished after this response began (its
+//     notification is on its way; a follow-up makes it answer twice),
 //   - an empty launch, or an identical one that is already running,
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
@@ -11,6 +12,7 @@ import os from "node:os"
 import path from "node:path"
 
 const STATE = Symbol.for("opencode.subagent-guard.state")
+const EVENTS = Symbol.for("opencode.subagent-guard.events")
 const PROBE_MS = 250
 const MIN_TASK_CHARS = 12
 const EMPTY_TASK = /\b(?:no (?:work|task)\b|nothing to do|stand by|^\s*(?:wait|hold|noop|no-op)\b)/i
@@ -24,6 +26,22 @@ const TEST_RUNNER = new RegExp("^(?:" + [
 const WRAPPER = /^(?:(?:\w+=\S*|timeout(?:\s+-\S+)*\s+\d+[smh]?|sudo|exec|time|nice(?:\s+-n\s*-?\d+)?|env(?:\s+\w+=\S*)*)\s+)+/
 
 const children = (globalThis[STATE] ??= new Map()) // parent sessionID -> Map(child sessionID -> record)
+// stepStarted: assistant messageID -> time; finished: child sessionID -> time its run last ended.
+const events = (globalThis[EVENTS] ??= { stepStarted: new Map(), finished: new Map() })
+const FINISHED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+
+export function noteEvent(event) {
+  const at = typeof event?.created === "number" ? event.created : Date.now()
+  const data = event?.data ?? {}
+  if (event?.type === "session.step.started" && typeof data.assistantMessageID === "string") {
+    events.stepStarted.set(data.assistantMessageID, at)
+  } else if (FINISHED.includes(event?.type) && typeof data.sessionID === "string") {
+    events.finished.set(data.sessionID, at)
+  }
+  for (const map of [events.stepStarted, events.finished]) {
+    if (map.size > 2000) map.delete(map.keys().next().value)
+  }
+}
 const normalize = (text) => String(text ?? "").replace(/\s+/g, " ").trim().toLowerCase()
 const short = (record) => `${record.id} (${record.agent}${record.description ? `: ${record.description}` : ""})`
 
@@ -67,6 +85,11 @@ export async function decide(input, records, isRunning) {
     if (target && (await isRunning(target.id))) {
       return `session ${short(target)} is still running. Its completion arrives as a notification on its own; ` +
         "do not poll or re-prompt it. End this response or launch other independent work."
+    }
+    const started = events.stepStarted.get(input.messageID), finished = events.finished.get(input.sessionID)
+    if (target && started !== undefined && finished !== undefined && finished > started) {
+      return `session ${short(target)} finished after this response began; its result arrives as a notification. ` +
+        "Read it before sending this session anything."
     }
     return null
   }
@@ -136,7 +159,7 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
       try {
         if (call.tool === "shell" && call.agent === "implementer") refusal = unboundedTest(call.input?.command)
         else if (call.tool === "subagent" && call.agent === "orchestrator") {
-          refusal = await decide(call.input ?? {}, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
+          refusal = await decide({ ...call.input, messageID: call.messageID }, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
         }
       } catch {
         return // fail open
@@ -156,6 +179,12 @@ export default {
   id: "subagent-guard",
   async setup(ctx) {
     if (typeof ctx.tool?.hook !== "function" || typeof ctx.session?.wait !== "function") return
+    try {
+      const stream = ctx.event?.subscribe?.({ types: ["session.step.started", ...FINISHED] })
+      if (stream?.[Symbol.asyncIterator]) {
+        ;(async () => { try { for await (const event of stream) noteEvent(event) } catch { /* rule fails open */ } })()
+      }
+    } catch { /* rule fails open */ }
     const guard = createGuard(ctx)
     await ctx.tool.hook("execute.before", guard.before)
     await ctx.tool.hook("execute.after", guard.after)
