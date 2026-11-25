@@ -30,6 +30,9 @@ const HELPER = new RegExp(String.raw`\bopencode-(?:` +
   String.raw`|integrate\s+(?:start|integrate|apply|run|validate|worker-prepare|worker-record|worker-status|worker-recover)` +
   String.raw`|task\s+(?:init|status|list|recover|add|stage|bind|apply-ops|find|set|note|show))\b`)
 const INTEGRATE = /\bopencode-integrate\s+run\b/
+// A General prompt about a pipeline step that runs no helper is a deferred step ("integrate after...").
+const PIPELINE_MENTION = /\bopencode-(?:worktree|integrate|task)\b|\bplan-prepare\b|\bintegrat(?:e|ion)\b/i
+const WAIT_ONLY = /\bdo not execute\b|\b(?:wait|hold)\b[^.]*\b(?:for|until)\b[^.]*\b(?:implementers?|explores?|agents?|sessions?|workers?|tasks?|sources?|siblings?|notifications?|completion|I provide)\b/i
 // Test runners whose hangs stall a worker (run 12: a hung HTTP test cost ten minutes under
 // `timeout 600`). Workers run them through opencode-bounded, which stops a silent hang in seconds.
 // Each pattern matches the start of one simple command (after wrappers are stripped).
@@ -146,11 +149,6 @@ function gitCommonDir(project) {
     { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
 }
 
-/** Task branches and worktrees an Explore prompt names: a review's sources. */
-function namedSources(prompt) {
-  return new Set([...String(prompt ?? "").matchAll(/(?:opencode\/task-|\/tasks\/)([A-Za-z0-9][\w.-]*[A-Za-z0-9])/g)].map((m) => m[1]))
-}
-
 /** The integration ID of an `opencode-integrate run PROJECT ID` command. */
 export function integrationId(prompt) {
   const match = String(prompt ?? "").match(/\bopencode-integrate\s+run\s+(?:"[^"]+"|'[^']+'|\S+)\s+([A-Za-z0-9][\w.-]*)/)
@@ -201,7 +199,7 @@ export async function decide(input, records, isRunning) {
   }
 
   const trimmed = prompt.trim()
-  if ((agent === "explore" || agent === "implementer") &&
+  if ((agent === "explore" || agent === "implementer" || agent === "general") &&
       (trimmed.length < MIN_TASK_CHARS || (trimmed.length < 80 && EMPTY_TASK.test(trimmed)))) {
     return `this ${agent} launch carries no task ("${trimmed.slice(0, 80)}"). Launch a subagent only with a concrete assignment; ` +
       "to wait for running work, end this response."
@@ -216,15 +214,25 @@ export async function decide(input, records, isRunning) {
   if (agent === "general") {
     const inbox = saveInboxPlan(prompt)
     if (inbox) return inbox
-    if (!HELPER.test(prompt)) {
-      return "General is administrative-only: each call runs one exact helper command " +
-        "(opencode-worktree plan-prepare, opencode-integrate run, or opencode-task) and relays its output. " +
-        "Put the exact command in the prompt. Do not launch General to wait, hold, plan, or check status."
+    // General does any non-code work. Only the pipeline's helper calls are special: they must carry
+    // the exact command (naming a helper without running it was a wait in the 09:50 smoke run), and
+    // they run one at a time because they share the project's plan, journal, and worktrees.
+    const helper = HELPER.test(prompt)
+    if (!helper && PIPELINE_MENTION.test(prompt)) {
+      return "this General prompt names a pipeline step but no helper command. Put the exact command " +
+        "(opencode-worktree plan-prepare, opencode-integrate run, or opencode-task) in the prompt, and launch it only " +
+        "when it can run now: a child cannot wait for its siblings."
     }
-    const busy = await running(records.filter((record) => record.agent === "general"), isRunning)
+    if (!helper && WAIT_ONLY.test(prompt)) {
+      return "General is not for waiting or holding: launch it with work it can do now. To wait for running children, " +
+        "end this response; their notifications arrive on their own."
+    }
+    const busy = helper ? await running(records.filter((record) => record.agent === "general" &&
+      HELPER.test(record.prompt)), isRunning) : []
     if (busy.length) {
-      return `General session ${short(busy[0])} is still running. Administrative calls run one at a time; ` +
-        "wait for its notification, then continue from its result (re-running the same plan is not needed)."
+      return `General session ${short(busy[0])} is still running a pipeline helper. Helper calls run one at a time; ` +
+        "wait for its notification, then continue from its result (re-running the same plan is not needed). " +
+        "Other General work can run alongside it."
     }
     if (INTEGRATE.test(prompt)) {
       const sources = integrationSources(prompt)
@@ -290,11 +298,8 @@ export async function decide(input, records, isRunning) {
   }
 
   if (agent === "explore") {
-    // Reviews of different sources may run at once (each source is reviewed as it finishes);
-    // a second Explore over the same ground while the first runs is still refused.
-    const mine = namedSources(prompt)
-    const busy = await running(records.filter((record) => record.agent === "explore" && record.messageID !== input.messageID &&
-      !(mine.size && namedSources(record.prompt).size && ![...mine].some((source) => namedSources(record.prompt).has(source)))),
+    // Explores launched in one response run in parallel; a later one waits for the running ones.
+    const busy = await running(records.filter((record) => record.agent === "explore" && record.messageID !== input.messageID),
       isRunning)
     if (busy.length) {
       return `Explore session ${short(busy[0])} is still running. Wait for its findings before launching more exploration; ` +
