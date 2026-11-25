@@ -17,7 +17,9 @@ integrate:
    on an earlier run are skipped, so rerunning after a fix picks up only what is new. Commits made
    directly in the integration worktree (conflict resolutions, fixes) are kept.
 3. Every --verify command runs there under opencode-bounded's hang limits. A pass is remembered for
-   that exact tree and command list, so an unchanged rerun does not test again.
+   that exact tree and command list, so an unchanged rerun does not test again. The integration also
+   fails when it deletes most of a file that already existed (at least half of 10+ lines, for example a
+   README rewritten instead of extended), unless that path is passed with --allow-rewrite.
 4. --apply (only after a pass) fast-forwards the checkout. Git itself refuses to overwrite
    uncommitted or untracked files there. If the checkout moved on, the integration branch is rebased
    onto it and verified again first. Nothing is ever stashed, reset, cleaned, forced, or pushed.
@@ -291,6 +293,23 @@ def apply(project, path, branch, commands, report):
     report.append(f"applied: checkout fast-forwarded {head[:12]}..{target[:12]} ({count} commits; {stat})")
 
 
+def rewrites(project, path, allowed):
+    """Existing files the integration mostly deletes: a task that regenerated a file instead of editing it."""
+    base = git(project, "merge-base", "HEAD", rev(path, "HEAD")).stdout.strip()
+    lost = []
+    for line in git(path, "diff", "--numstat", "--no-renames", base, "HEAD").stdout.splitlines():
+        added, deleted, name = line.split("\t", 2)
+        if deleted == "-" or name in allowed:
+            continue  # binary, or the request asked for a replacement
+        before = git(project, "show", f"{base}:{name}", check=False)
+        if before.returncode:
+            continue  # a new file
+        lines = len(before.stdout.splitlines())
+        if lines >= 10 and int(deleted) * 2 >= lines:
+            lost.append(f"{name} (lost {deleted} of its {lines} lines)")
+    return lost
+
+
 def run(args):
     project = toplevel(args.project)
     if not TASK_ID.match(args.run_id):
@@ -304,6 +323,11 @@ def run(args):
     try:
         finish_in_progress(path)
         pick(project, path, branches, report)
+        lost = rewrites(project, path, set(args.allow_rewrite))
+        if lost:
+            raise Stop(1, "existing content deleted: " + ", ".join(lost) + ". Restore that content in the integration "
+                          f"worktree {path} (keep it and add the new parts), commit, and rerun; pass --allow-rewrite PATH "
+                          "only when the request asked to replace that file.")
         if args.verify:
             verify(path, args.verify, report)
         if args.apply:
@@ -328,6 +352,7 @@ def main(argv=None):
     r.add_argument("--source", action="append", required=True)
     r.add_argument("--verify", action="append", default=[])
     r.add_argument("--apply", action="store_true")
+    r.add_argument("--allow-rewrite", action="append", default=[], metavar="PATH")
     r.set_defaults(func=run)
     l = sub.add_parser("list", help="list task and integration worktrees")
     l.add_argument("project", type=Path)
