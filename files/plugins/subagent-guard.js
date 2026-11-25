@@ -273,6 +273,20 @@ export async function decide(input, records, isRunning) {
       return `task ${task} already has Implementer session ${short(last)}. Continue that session by calling subagent ` +
         `with sessionID ${last.id}; a fresh session is only for an explicit recovery takeover (--takeover "REASON").`
     }
+    // Run 13: review gaps meant for the running fixer went to a new Implementer whose prompt named
+    // no worktree; it woke up in the main checkout, did nothing, and the gaps cost a whole extra round.
+    const fixers = task ? [] : records.filter((record) => record.agent === "implementer" &&
+      String(record.task ?? "").startsWith("integration:"))
+    if (fixers.length) {
+      const fixer = fixers[fixers.length - 1]
+      const live = await isRunning(fixer.id)
+      return `this Implementer prompt names no task or integration worktree, and ${short(fixer)} is this run's integration ` +
+        "fixer. Fixes to the integrated code, including review gaps, go to that one session: " +
+        (live ? `it is still running, so continue it with these gaps (subagent with sessionID ${fixer.id}) in the response ` +
+                "to its completion notification."
+              : `continue it now (subagent with sessionID ${fixer.id}).`) +
+        " A new Implementer is only for a prepared task, named by its worktree path."
+    }
   }
 
   if (agent === "explore") {
