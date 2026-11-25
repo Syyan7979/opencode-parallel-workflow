@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Parallel task worktrees: prepare them, then combine, test, and apply their commits.
+
+    opencode-parallel prepare PROJECT TASK-ID [TASK-ID ...] [--base REF]
+    opencode-parallel integrate PROJECT RUN-ID --source TASK-ID [--source ...] --verify "CMD" [--verify ...] [--apply]
+    opencode-parallel list PROJECT
+
+prepare: one branch `opencode/task-ID` and one worktree per task from the checkout's HEAD (or --base),
+outside the project at PARENT/.opencode-worktrees/NAME-HASH/tasks/ID. An existing task worktree is
+reported, never recreated or repurposed. Uncommitted changes in the checkout are listed: they are not
+in the worktrees, and nothing here touches them.
+
+integrate:
+1. Each source is a task branch. A source whose worktree has uncommitted changes is refused.
+2. The integration worktree (branch `opencode/integrate-RUN-ID`, at .../integrations/RUN-ID) starts at
+   the checkout's HEAD. Each source's commits are cherry-picked (-x) in the order given; commits picked
+   on an earlier run are skipped, so rerunning after a fix picks up only what is new. Commits made
+   directly in the integration worktree (conflict resolutions, fixes) are kept.
+3. Every --verify command runs there under opencode-bounded's hang limits. A pass is remembered for
+   that exact tree and command list, so an unchanged rerun does not test again.
+4. --apply (only after a pass) fast-forwards the checkout. Git itself refuses to overwrite
+   uncommitted or untracked files there. If the checkout moved on, the integration branch is rebased
+   onto it and verified again first. Nothing is ever stashed, reset, cleaned, forced, or pushed.
+
+Exit codes: 0 done, 1 verification failed, 2 refused (bad input or source), 3 conflict to resolve in
+the integration worktree, 4 apply refused by the checkout's state.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TASK_ID = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
+PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
+
+
+class Stop(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def git(cwd, *args, check=True, env=None):
+    result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True, env=env)
+    if check and result.returncode:
+        raise Stop(2, f"git {' '.join(args)}: {result.stderr.strip() or result.stdout.strip()}")
+    return result
+
+
+def load_bounded():
+    loader = importlib.machinery.SourceFileLoader("opencode_bounded", str(HERE / "opencode-bounded"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def toplevel(project):
+    return Path(git(project, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+
+
+def worktree_root(project):
+    """The external directory that holds this project's task and integration worktrees."""
+    common = Path(git(project, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
+    identity = hashlib.sha256(str(common).encode()).hexdigest()[:12]
+    return project.parent / ".opencode-worktrees" / f"{project.name}-{identity}"
+
+
+def registered(project):
+    """Registered worktrees as {path: branch}."""
+    worktrees, path = {}, None
+    for line in git(project, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[9:]).resolve()
+            worktrees[path] = None
+        elif line.startswith("branch ") and path is not None:
+            worktrees[path] = line[7:].removeprefix("refs/heads/")
+    return worktrees
+
+
+def branch_exists(project, branch):
+    return git(project, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
+
+
+def prepare(args):
+    project = toplevel(args.project)
+    root = worktree_root(project)
+    if root.resolve().is_relative_to(project):
+        raise Stop(2, f"worktree root {root} would be inside the project")
+    base = git(project, "rev-parse", "--verify", f"{args.base}^{{commit}}").stdout.strip()
+    for task in args.tasks:
+        if not TASK_ID.match(task):
+            raise Stop(2, f"invalid task ID {task!r} (letters, digits, '.', '_', '-')")
+    worktrees = registered(project)
+    lines, failed = [], False
+    for task in args.tasks:
+        path, branch = root / "tasks" / task, f"opencode/task-{task}"
+        if worktrees.get(path.resolve()) == branch:
+            lines.append(f"exists {task} {path}")
+            continue
+        if path.exists() or branch_exists(project, branch):
+            lines.append(f"refused {task}: {path if path.exists() else 'branch ' + branch} already exists; "
+                         "use a new task ID")
+            failed = True
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        added = git(project, "worktree", "add", "-q", "-b", branch, str(path), base, check=False)
+        if added.returncode:
+            lines.append(f"refused {task}: {added.stderr.strip()}")
+            failed = True
+            continue
+        lines.append(f"ready {task} {path}")
+    print(f"base {base[:12]} ({project})")
+    print("\n".join(lines))
+    dirty = [line[3:] for line in git(project, "status", "--porcelain", "--untracked-files=no").stdout.splitlines()]
+    if dirty:
+        print("note: uncommitted changes in the checkout are not in the worktrees and were left untouched: "
+              + ", ".join(dirty[:10]) + (" ..." if len(dirty) > 10 else ""))
+    return 1 if failed else 0
+
+
+def list_worktrees(args):
+    project = toplevel(args.project)
+    root = worktree_root(project).resolve()
+    head = git(project, "rev-parse", "HEAD").stdout.strip()
+    for path, branch in registered(project).items():
+        if not path.is_relative_to(root) or not branch:
+            continue
+        ahead = git(project, "rev-list", "--count", f"{head}..{branch}").stdout.strip()
+        dirty = git(path, "status", "--porcelain", check=False).stdout.strip()
+        print(f"{branch} {path} ahead={ahead}{' uncommitted' if dirty else ''}")
+    return 0
+
+
+
+def rev(cwd, ref):
+    return git(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).stdout.strip()
+
+
+def git_path(cwd, name):
+    return Path(cwd) / git(cwd, "rev-parse", "--git-path", name).stdout.strip()
+
+
+def unmerged(cwd):
+    return git(cwd, "diff", "--name-only", "--diff-filter=U").stdout.split()
+
+
+def no_editor():
+    return {**os.environ, "GIT_EDITOR": "true"}
+
+
+def check_sources(project, sources, report):
+    """Refuse a source that cannot be integrated as committed. Returns {task: branch}."""
+    head = rev(project, "HEAD")
+    worktrees = registered(project)
+    branches = {}
+    for task in sources:
+        if not TASK_ID.match(task):
+            raise Stop(2, f"invalid task ID {task!r}")
+        branch = f"opencode/task-{task}"
+        if not rev(project, branch):
+            raise Stop(2, f"source {task}: branch {branch} does not exist (prepare it with opencode-worktree)")
+        path = next((p for p, b in worktrees.items() if b == branch), None)
+        if path:
+            changed = [line[3:] for line in git(path, "status", "--porcelain", "--untracked-files=no").stdout.splitlines()]
+            if changed:
+                raise Stop(2, f"source {task} has uncommitted changes in {path}: {', '.join(changed[:10])}; "
+                              "its Implementer must commit them")
+            untracked = git(path, "ls-files", "--others", "--exclude-standard").stdout.split()
+            if untracked:
+                report.append(f"note: source {task} has untracked files that are not integrated: "
+                              + ", ".join(untracked[:10]))
+        if not git(project, "rev-list", "--max-count=1", f"{head}..{branch}").stdout.strip():
+            report.append(f"note: source {task} has no commits beyond the checkout")
+        branches[task] = branch
+    return branches
+
+
+def integration_worktree(project, run_id):
+    path = worktree_root(project) / "integrations" / run_id
+    branch = f"opencode/integrate-{run_id}"
+    known = registered(project)
+    if known.get(path.resolve()) == branch:
+        return path, branch
+    if path.exists() or rev(project, branch):
+        raise Stop(2, f"{path} or branch {branch} exists but is not this run's integration worktree; use a new RUN-ID")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(project, "worktree", "add", "-q", "-b", branch, str(path), "HEAD")
+    return path, branch
+
+
+def conflict(path, what):
+    files = unmerged(path)
+    return Stop(3, f"conflict {what} in {path}: {', '.join(files) or 'see git status'}. Resolve those files there, "
+                   "`git add` them and `git commit`, then rerun the same command.")
+
+
+def finish_in_progress(path):
+    """Conclude a cherry-pick or rebase whose conflicts were resolved; stop if any remain."""
+    for marker, name in (("CHERRY_PICK_HEAD", "cherry-pick"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase")):
+        if not git_path(path, marker).exists():
+            continue
+        if unmerged(path):
+            raise conflict(path, f"({name} still in progress)")
+        result = git(path, name, "--continue", check=False, env=no_editor())
+        if result.returncode and name == "cherry-pick" and git_path(path, "CHERRY_PICK_HEAD").exists():
+            git(path, "cherry-pick", "--skip", env=no_editor())  # the resolution left nothing to commit
+        elif result.returncode:
+            raise conflict(path, f"({name} --continue failed: {result.stderr.strip()[:200]})")
+        return finish_in_progress(path)
+
+
+def pick(project, path, branches, report):
+    head = rev(path, "HEAD")
+    done = set(PICKED.findall(git(path, "log", "--format=%B", "--grep=cherry picked from commit", "HEAD").stdout))
+    # A conflict resolved with `git commit -m ...` loses the -x trailer: remember the commit it stopped on.
+    pending, resolved = git_path(path, "opencode-picking"), git_path(path, "opencode-resolved")
+    if pending.exists():
+        commit, at = pending.read_text().split()
+        if head != at:
+            with resolved.open("a") as out:
+                out.write(commit + "\n")
+        pending.unlink()
+    if resolved.exists():
+        done.update(resolved.read_text().split())
+    for task, branch in branches.items():
+        base = git(project, "merge-base", head, branch).stdout.strip()
+        commits = [c for c in git(project, "rev-list", "--reverse", "--no-merges", f"{base}..{branch}").stdout.split()
+                   if c not in done and git(path, "merge-base", "--is-ancestor", c, "HEAD", check=False).returncode]
+        for commit in commits:
+            result = git(path, "cherry-pick", "-x", commit, check=False, env=no_editor())
+            if result.returncode:
+                if git_path(path, "CHERRY_PICK_HEAD").exists() and not unmerged(path):
+                    git(path, "cherry-pick", "--skip", env=no_editor())  # already applied: empty pick
+                    continue
+                pending.write_text(f"{commit} {rev(path, 'HEAD')}\n")
+                raise conflict(path, f"picking {task} commit {commit[:12]}")
+        report.append(f"picked {task}: {len(commits)} new commit(s)")
+
+
+def verify(path, commands, report):
+    tree = git(path, "rev-parse", "HEAD^{tree}").stdout.strip()
+    key = hashlib.sha256("\0".join([tree, *commands]).encode()).hexdigest()
+    stamp = git_path(path, "opencode-verified")
+    if stamp.exists() and stamp.read_text().strip() == key:
+        report.append("verify: passed before on this exact tree (not rerun)")
+        return
+    bounded = load_bounded()
+    log = git_path(path, "opencode-verify.log")
+    with log.open("w") as out:
+        for command in commands:
+            started = time.monotonic()
+            code, output, stopped = bounded.run_bounded(["sh", "-c", command], cwd=str(path), total=900)
+            out.write(f"$ {command}\n{output}\n")
+            seconds = time.monotonic() - started
+            if code:
+                tail = "\n".join(output.splitlines()[-60:])
+                raise Stop(1, f"verify FAILED ({code}{', ' + stopped if stopped else ''}, {seconds:.0f}s): {command}\n"
+                              f"{tail}\nfull log: {log}\nintegration worktree: {path}")
+            report.append(f"verify: PASS {command} ({seconds:.0f}s)")
+    stamp.write_text(key + "\n")
+
+
+def apply(project, path, branch, commands, report):
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
+        if git_path(project, marker).exists():
+            raise Stop(4, f"the checkout has a {marker} in progress; nothing applied")
+    head = rev(project, "HEAD")
+    if not git(project, "merge-base", "--is-ancestor", branch, head, check=False).returncode:
+        report.append("apply: the checkout already contains this integration")
+        return
+    if git(project, "merge-base", "--is-ancestor", head, branch, check=False).returncode:
+        result = git(path, "rebase", head, check=False, env=no_editor())
+        if result.returncode:
+            raise conflict(path, "rebasing onto the checkout's new HEAD")
+        report.append(f"rebased onto the checkout's new HEAD {head[:12]}")
+        verify(path, commands, report)
+    target = rev(path, "HEAD")
+    result = git(project, "merge", "--ff-only", "--quiet", branch, check=False)
+    if result.returncode:
+        raise Stop(4, "apply refused, checkout unchanged: " + (result.stderr.strip() or result.stdout.strip()))
+    count = git(project, "rev-list", "--count", f"{head}..{target}").stdout.strip()
+    stat = git(project, "diff", "--shortstat", head, target).stdout.strip()
+    report.append(f"applied: checkout fast-forwarded {head[:12]}..{target[:12]} ({count} commits; {stat})")
+
+
+def run(args):
+    project = toplevel(args.project)
+    if not TASK_ID.match(args.run_id):
+        raise Stop(2, f"invalid RUN-ID {args.run_id!r}")
+    if args.apply and not args.verify:
+        raise Stop(2, "--apply needs at least one --verify command: only tested code is applied")
+    report = []
+    branches = check_sources(project, args.source, report)
+    path, branch = integration_worktree(project, args.run_id)
+    report.insert(0, f"integration {args.run_id}: {path}")
+    try:
+        finish_in_progress(path)
+        pick(project, path, branches, report)
+        if args.verify:
+            verify(path, args.verify, report)
+        if args.apply:
+            apply(project, path, branch, args.verify, report)
+    finally:
+        print("\n".join(report))
+    return 0
+
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("prepare", help="create one worktree per task")
+    p.add_argument("project", type=Path)
+    p.add_argument("tasks", nargs="+")
+    p.add_argument("--base", default="HEAD")
+    p.set_defaults(func=prepare)
+    r = sub.add_parser("integrate", help="pick, verify, and optionally apply")
+    r.add_argument("project", type=Path)
+    r.add_argument("run_id")
+    r.add_argument("--source", action="append", required=True)
+    r.add_argument("--verify", action="append", default=[])
+    r.add_argument("--apply", action="store_true")
+    r.set_defaults(func=run)
+    l = sub.add_parser("list", help="list task and integration worktrees")
+    l.add_argument("project", type=Path)
+    l.set_defaults(func=list_worktrees)
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except Stop as stop:
+        print(f"{'error' if stop.code == 2 else 'stopped'}: {stop}", flush=True)
+        return stop.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

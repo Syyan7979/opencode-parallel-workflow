@@ -12,7 +12,7 @@ group is asked for a stack dump (Python via faulthandler on SIGABRT, Go and the 
 then the whole group is killed, so no server, thread, or child it started survives. A stopped
 command exits 124 with the reason on stderr; otherwise the command's own exit code is returned.
 
-Workers use it for every test, build, or server command. opencode-integrate uses run_bounded()
+Workers use it for every test, build, or server command. opencode-parallel uses run_bounded()
 for the combined suite, so both apply the same rules.
 """
 import argparse
