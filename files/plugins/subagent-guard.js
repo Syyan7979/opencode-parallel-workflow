@@ -17,6 +17,7 @@
 // session.execution.* events.
 // Every internal failure fails open: the guard never blocks work because of its own error.
 // This is separate from worker-dispatch.js and does not schedule or dispatch anything.
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -29,6 +30,25 @@ const HELPER = new RegExp(String.raw`\bopencode-(?:` +
   String.raw`|integrate\s+(?:start|integrate|apply|run|validate|worker-prepare|worker-record|worker-status|worker-recover)` +
   String.raw`|task\s+(?:init|status|list|recover|add|stage|bind|apply-ops|find|set|note|show))\b`)
 const INTEGRATE = /\bopencode-integrate\s+run\b/
+// Test runners whose hangs stall a worker (run 12: a hung HTTP test cost ten minutes under
+// `timeout 600`). Workers run them through opencode-bounded, which stops a silent hang in seconds.
+// Each pattern matches the start of one simple command (after wrappers are stripped).
+const TEST_RUNNER = new RegExp("^(?:" + [
+  String.raw`python[\d.]*\s+-m\s+(?:unittest|pytest)`, String.raw`pytest`, String.raw`py\.test`, String.raw`tox`, String.raw`nox`,
+  String.raw`node\s+(?:--[\w-]+(?:=\S+)?\s+)*--test`, String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test`, String.raw`(?:npx\s+)?(?:jest|vitest|mocha)`,
+  String.raw`go\s+test`, String.raw`cargo\s+test`, String.raw`(?:bundle\s+exec\s+)?rspec`,
+  String.raw`mvn\s+(?:-\S+\s+)*test`, String.raw`(?:\./)?gradlew?\s+test`, String.raw`dotnet\s+test`, String.raw`make\s+(?:test|check)`,
+].join("|") + String.raw`)(?=\s|$)`)
+const WRAPPER = /^(?:(?:\w+=\S*|timeout(?:\s+-\S+)*\s+\d+[smh]?|sudo|exec|time|nice(?:\s+-n\s*-?\d+)?|env(?:\s+\w+=\S*)*)\s+)+/
+
+/** Whether any simple command in a shell command line starts a test runner. */
+export function runsTests(command) {
+  return String(command ?? "").split(/&&|\|\||[;|&\n`]|\$\(/).some((segment) => {
+    const simple = segment.trim().replace(/^[({\s]+/, "").replace(WRAPPER, "")
+    return TEST_RUNNER.test(simple)
+  })
+}
+
 const APPLY = /\s--apply\b/
 const BUSY_PROBE_MS = 250
 const JUST_FINISHED_MS = 50
@@ -82,6 +102,53 @@ export function taskKey(prompt) {
   if (worktree) return worktree[1]
   const named = text.match(/\btask(?:\s+id)?\s*[`'"]?([A-Za-z0-9][\w.-]*[A-Za-z0-9])/i)
   return named ? named[1] : undefined
+}
+
+/** A refusal for a worker's shell command that runs a test suite outside opencode-bounded. */
+export function unboundedTest(command) {
+  const text = String(command ?? "")
+  if (/\bopencode-bounded\b/.test(text) || !runsTests(text)) return null
+  const inner = text.replace(/^\s*timeout\s+(?:-\S+\s+)*\d+[smh]?\s+/, "").trim()
+  const wrapped = /[;&|<>]|\bcd\s/.test(inner) ? `sh -c '${inner.replace(/'/g, "'\\''")}'` : inner
+  return "run test suites through the hang-safe runner, which stops a silent hang in seconds instead of minutes: " +
+    "`~/.config/opencode/scripts/opencode-bounded " + wrapped + "` (record the manifest's exact command text in the evidence)."
+}
+
+/**
+ * Save the plan a General prompt carries in a ```json block for `plan-prepare PROJECT --inbox ID`,
+ * so General runs one short command instead of re-typing thousands of tokens of plan (run 12: 45 s).
+ * Returns a refusal when the prompt asks for --inbox but carries no usable plan.
+ */
+export function saveInboxPlan(prompt, commonDir = gitCommonDir) {
+  const text = String(prompt ?? "")
+  const command = text.match(/opencode-worktree\s+plan-prepare\s+("[^"]+"|'[^']+'|\S+)[^\n`]*--inbox\s+([A-Za-z0-9][\w.-]*)/)
+  if (!command) return null
+  const project = command[1].replace(/^["']|["']$/g, ""), id = command[2]
+  let plan = null
+  for (const match of text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)) {
+    try {
+      const value = JSON.parse(match[1])
+      if (value && value.plan_id === id) { plan = value; break }
+    } catch { /* not the plan block */ }
+  }
+  if (!plan) {
+    return `this General prompt runs plan-prepare --inbox ${id} but carries no \`\`\`json block whose plan_id is ${id}. ` +
+      "Put the complete plan in one ```json block in the prompt; the guard saves it for the helper, and General never re-types it."
+  }
+  const dir = path.join(commonDir(project), "opencode-plans", "inbox")
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(plan, null, 2) + "\n")
+  return null
+}
+
+function gitCommonDir(project) {
+  return execFileSync("git", ["-C", project, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+}
+
+/** Task branches and worktrees an Explore prompt names: a review's sources. */
+function namedSources(prompt) {
+  return new Set([...String(prompt ?? "").matchAll(/(?:opencode\/task-|\/tasks\/)([A-Za-z0-9][\w.-]*[A-Za-z0-9])/g)].map((m) => m[1]))
 }
 
 /** The integration ID of an `opencode-integrate run PROJECT ID` command. */
@@ -147,6 +214,8 @@ export async function decide(input, records, isRunning) {
   }
 
   if (agent === "general") {
+    const inbox = saveInboxPlan(prompt)
+    if (inbox) return inbox
     if (!HELPER.test(prompt)) {
       return "General is administrative-only: each call runs one exact helper command " +
         "(opencode-worktree plan-prepare, opencode-integrate run, or opencode-task) and relays its output. " +
@@ -207,7 +276,11 @@ export async function decide(input, records, isRunning) {
   }
 
   if (agent === "explore") {
-    const busy = await running(records.filter((record) => record.agent === "explore" && record.messageID !== input.messageID),
+    // Reviews of different sources may run at once (each source is reviewed as it finishes);
+    // a second Explore over the same ground while the first runs is still refused.
+    const mine = namedSources(prompt)
+    const busy = await running(records.filter((record) => record.agent === "explore" && record.messageID !== input.messageID &&
+      !(mine.size && namedSources(record.prompt).size && ![...mine].some((source) => namedSources(record.prompt).has(source)))),
       isRunning)
     if (busy.length) {
       return `Explore session ${short(busy[0])} is still running. Wait for its findings before launching more exploration; ` +
@@ -285,6 +358,14 @@ export function createGuard(ctx, { probeMs = BUSY_PROBE_MS } = {}) {
   }
   return {
     async before(call) {
+      if (call.tool === "shell" && call.agent === "implementer") {
+        let refusal = null
+        try { refusal = unboundedTest(call.input?.command) } catch { return } // fail open
+        if (!refusal) return
+        logRefusal({ at: new Date().toISOString(), parent: call.sessionID, agent: "implementer", tool: "shell",
+          command: String(call.input?.command ?? "").slice(0, 300), refusal })
+        throw new Error(`subagent-guard refused this command: ${refusal}`)
+      }
       if (call.tool !== "subagent" || !GUARDED_AGENTS.has(call.agent)) return
       let refusal = null
       try {

@@ -4,8 +4,10 @@
     opencode-bounded [--idle SECONDS] [--total SECONDS] [--] COMMAND [ARGS...]
 
 The command runs in its own process group with its output streamed through. It is stopped when
-it prints nothing for --idle seconds (default 120, or OPENCODE_IDLE_TIMEOUT) or runs longer than
---total seconds (default 600, or OPENCODE_TOTAL_TIMEOUT). Before stopping, every process in the
+it prints nothing for --idle seconds or runs longer than --total seconds (default 600, or
+OPENCODE_TOTAL_TIMEOUT). The idle limit adapts: a command that finished before in this repository
+gets ten times its last duration (at least 20 s, at most 120 s); a new command gets 120 s. Pass
+--idle, or set OPENCODE_IDLE_TIMEOUT, to fix it. Before stopping, every process in the
 group is asked for a stack dump (Python via faulthandler on SIGABRT, Go and the JVM on SIGQUIT),
 then the whole group is killed, so no server, thread, or child it started survives. A stopped
 command exits 124 with the reason on stderr; otherwise the command's own exit code is returned.
@@ -14,7 +16,9 @@ Workers use it for every test, build, or server command. opencode-integrate uses
 for the combined suite, so both apply the same rules.
 """
 import argparse
+import json
 import os
+import shlex
 import select
 import signal
 import subprocess
@@ -66,10 +70,53 @@ def dump_stacks(pgid, main):
             pass
 
 
-def run_bounded(argv, cwd=None, env=None, total=600, idle=120, echo=None):
+def history_file(cwd=None):
+    """Where command durations are remembered: the repository's Git common directory, so every
+    worktree of a project (tasks, integration) shares them."""
+    try:
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+                                capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return Path(common) / "opencode-bounded-history.json" if common else None
+
+
+def adaptive_idle(argv, cwd=None, default=120):
+    """Ten times the command's last duration in this repository (at least 20 s, at most default)."""
+    path = history_file(cwd)
+    try:
+        last = json.loads(path.read_text()).get(shlex.join(argv)) if path else None
+    except (OSError, ValueError, AttributeError):
+        last = None
+    try:
+        floor = max(1, int(os.environ.get("OPENCODE_IDLE_FLOOR", 20)))
+    except ValueError:
+        floor = 20
+    return default if not isinstance(last, (int, float)) else int(min(default, max(floor, last * 10)))
+
+
+def remember(argv, cwd, seconds):
+    path = history_file(cwd)
+    if not path:
+        return
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+        data[shlex.join(argv)] = round(seconds, 2)
+        if len(data) > 500:
+            data = dict(list(data.items())[-500:])
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(data, indent=0))
+        temp.replace(path)
+    except (OSError, ValueError):
+        pass
+
+
+def run_bounded(argv, cwd=None, env=None, total=600, idle=None, echo=None):
     """Run argv under hang limits. Returns (exit_code, output, stopped_reason or None).
 
     `echo`, when given, receives each output chunk (bytes) as it arrives."""
+    if idle is None:
+        idle = adaptive_idle(argv, cwd)
     run_env = dict(os.environ if env is None else env)
     for key, value in STACK_ENV.items():
         run_env.setdefault(key, value)
@@ -139,6 +186,7 @@ def run_bounded(argv, cwd=None, env=None, total=600, idle=120, echo=None):
     output = b"".join(chunks).decode(errors="replace")
     if reason:
         return 124, output, reason
+    remember(argv, cwd, time.monotonic() - started)
     return proc.returncode, output, None
 
 
@@ -158,7 +206,8 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("a command is required")
-    idle = limit(args.idle, "OPENCODE_IDLE_TIMEOUT", 120)
+    fixed = args.idle if args.idle is not None else os.environ.get("OPENCODE_IDLE_TIMEOUT")
+    idle = limit(fixed, "OPENCODE_IDLE_TIMEOUT", 120) if fixed is not None else None
     total = limit(args.total, "OPENCODE_TOTAL_TIMEOUT", 600)
 
     def echo(data):
