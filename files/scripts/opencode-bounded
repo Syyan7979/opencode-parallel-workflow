@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Run one command so that a hang cannot stall the caller.
+
+    opencode-bounded [--idle SECONDS] [--total SECONDS] [--] COMMAND [ARGS...]
+
+The command runs in its own process group with its output streamed through. It is stopped when
+it prints nothing for --idle seconds (default 120, or OPENCODE_IDLE_TIMEOUT) or runs longer than
+--total seconds (default 600, or OPENCODE_TOTAL_TIMEOUT). Before stopping, every process in the
+group is asked for a stack dump (Python via faulthandler on SIGABRT, Go and the JVM on SIGQUIT),
+then the whole group is killed, so no server, thread, or child it started survives. A stopped
+command exits 124 with the reason on stderr; otherwise the command's own exit code is returned.
+
+Workers use it for every test, build, or server command. opencode-integrate uses run_bounded()
+for the combined suite, so both apply the same rules.
+"""
+import argparse
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# Ask runtimes to print every thread's stack when a hung command is stopped.
+STACK_ENV = {"PYTHONFAULTHANDLER": "1", "GOTRACEBACK": "all"}
+
+
+def _no_core_dump():
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+def _signal_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def dump_stacks(pgid, main):
+    """Ask every process of a hung command to print its stacks before it is killed: SIGABRT to
+    Python processes (faulthandler), SIGQUIT to the rest (Go and JVM dump all threads on it)."""
+    members = []
+    try:
+        for entry in os.listdir("/proc"):
+            if entry.isdigit():
+                try:
+                    stat = Path(f"/proc/{entry}/stat").read_text()
+                    fields = stat[stat.rindex(")") + 2:].split()
+                    if int(fields[2]) == pgid:
+                        members.append((int(entry), Path(f"/proc/{entry}/comm").read_text().strip()))
+                except (OSError, ValueError, IndexError):
+                    continue
+    except OSError:
+        pass
+    if not members:
+        members = [(main.pid, Path(main.args[0] if isinstance(main.args, list) else str(main.args)).name)]
+    for pid, name in members:
+        try:
+            os.kill(pid, signal.SIGABRT if name.startswith("python") else signal.SIGQUIT)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def run_bounded(argv, cwd=None, env=None, total=600, idle=120, echo=None):
+    """Run argv under hang limits. Returns (exit_code, output, stopped_reason or None).
+
+    `echo`, when given, receives each output chunk (bytes) as it arrives."""
+    run_env = dict(os.environ if env is None else env)
+    for key, value in STACK_ENV.items():
+        run_env.setdefault(key, value)
+    proc = subprocess.Popen(argv, cwd=cwd, env=run_env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True, preexec_fn=_no_core_dump)
+    fd = proc.stdout.fileno()
+    os.set_blocking(fd, False)
+    chunks, reason = [], None
+    started = last = time.monotonic()
+
+    def take(data):
+        chunks.append(data)
+        if echo:
+            echo(data)
+
+    def drain(seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if not ready:
+                if proc.poll() is not None:
+                    return
+                continue
+            try:
+                data = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            if not data:
+                return
+            take(data)
+
+    while True:
+        ready, _, _ = select.select([fd], [], [], 0.5)
+        eof = False
+        if ready:
+            try:
+                data = os.read(fd, 65536)
+            except BlockingIOError:
+                data = None
+            if data:
+                take(data)
+                last = time.monotonic()
+            elif data == b"":
+                eof = True
+        if eof:
+            break
+        if proc.poll() is not None and not ready:
+            drain(0.5)
+            break
+        # Both limits are checked on every pass: a command that prints forever still hits the total.
+        now = time.monotonic()
+        if now - started >= total:
+            reason = f"stopped after {total}s in total"
+        elif now - last >= idle:
+            reason = f"stopped after {idle}s with no output"
+        if reason:
+            dump_stacks(proc.pid, proc)
+            drain(5)
+            break
+    _signal_group(proc.pid, signal.SIGKILL)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    proc.stdout.close()
+    output = b"".join(chunks).decode(errors="replace")
+    if reason:
+        return 124, output, reason
+    return proc.returncode, output, None
+
+
+def limit(value, name, default):
+    try:
+        return max(1, int(value if value is not None else os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--idle", type=int, help="seconds without output before the command is stopped (default 120)")
+    parser.add_argument("--total", type=int, help="seconds in total before the command is stopped (default 600)")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments")
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("a command is required")
+    idle = limit(args.idle, "OPENCODE_IDLE_TIMEOUT", 120)
+    total = limit(args.total, "OPENCODE_TOTAL_TIMEOUT", 600)
+
+    def echo(data):
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+    try:
+        code, _, reason = run_bounded(command, idle=idle, total=total, echo=echo)
+    except FileNotFoundError as error:
+        print(f"opencode-bounded: {error}", file=sys.stderr)
+        return 127
+    if reason:
+        print(f"\nopencode-bounded: {reason}: the command hung. A hang is a defect to fix; the stack dump above, "
+              "when present, shows where it blocked (commonly a server, thread, socket, or subprocess a test leaves "
+              "running, or a client waiting for a response the server never finishes).", file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
