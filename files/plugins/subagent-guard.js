@@ -16,6 +16,8 @@ const EVENTS = Symbol.for("opencode.subagent-guard.events")
 const PROBE_MS = 250
 const MIN_TASK_CHARS = 12
 const EMPTY_TASK = /\b(?:no (?:work|task)\b|nothing to do|stand by|^\s*(?:wait|hold|noop|no-op)\b)/i
+// A follow-up that only acknowledges a finished child wakes it for nothing (seen in the first new-pipeline run).
+const ACK_ONLY = /\b(?:stand by|no (?:further )?(?:follow-up|action) (?:is )?needed|nothing (?:more|else) (?:to do|is needed))\b/i
 const INTEGRATE = /\bopencode-parallel\s+integrate\s+(?:"[^"]+"|'[^']+'|\S+)\s+([A-Za-z0-9][\w.-]*)/
 const TEST_RUNNER = new RegExp("^(?:" + [
   String.raw`python[\d.]*\s+-m\s+(?:unittest|pytest)`, String.raw`pytest`, String.raw`py\.test`, String.raw`tox`, String.raw`nox`,
@@ -85,6 +87,10 @@ export async function decide(input, records, isRunning) {
     if (target && (await isRunning(target.id))) {
       return `session ${short(target)} is still running. Its completion arrives as a notification on its own; ` +
         "do not poll or re-prompt it. End this response or launch other independent work."
+    }
+    if (ACK_ONLY.test(prompt)) {
+      return "this follow-up only acknowledges the child; it would wake it for nothing. Send a child a message only " +
+        "when it has more work."
     }
     const started = events.stepStarted.get(input.messageID), finished = events.finished.get(input.sessionID)
     if (target && started !== undefined && finished !== undefined && finished > started) {
