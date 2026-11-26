@@ -46,6 +46,18 @@ for rel in "${FILES[@]}" AGENTS.block.md config.json; do
   [ -f "$PKG_DIR/files/$rel" ] || die "package file missing: files/$rel (unzip the whole package)"
 done
 
+# The config directory, following a symlink (for example into a dotfiles repo) to the real one.
+# Checked before running opencode, which creates the directory when it is missing.
+if [ -L "$CONFIG_DIR" ] || [ -e "$CONFIG_DIR" ]; then
+  [ -d "$CONFIG_DIR" ] || die "$CONFIG_DIR exists but is not a directory"
+  CONFIG_REAL="$(cd "$CONFIG_DIR" && pwd -P)"
+  EXISTED=1
+else
+  CONFIG_REAL="$CONFIG_DIR"
+  EXISTED=0
+fi
+case "$CONFIG_DIR" in *[[:space:]]*) say "warning: the config path contains whitespace; the agent prompts use it unquoted" ;; esac
+
 OPENCODE_BIN="$(command -v opencode 2>/dev/null || true)"
 if [ -z "$OPENCODE_BIN" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then OPENCODE_BIN="$HOME/.opencode/bin/opencode"; fi
 if [ -n "$OPENCODE_BIN" ]; then
@@ -59,17 +71,6 @@ fi
 for var in OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT; do
   if [ -n "${!var:-}" ]; then say "warning: $var is set; settings in it can override the ones installed here"; fi
 done
-
-# The config directory, following a symlink (for example into a dotfiles repo) to the real one.
-if [ -L "$CONFIG_DIR" ] || [ -e "$CONFIG_DIR" ]; then
-  [ -d "$CONFIG_DIR" ] || die "$CONFIG_DIR exists but is not a directory"
-  CONFIG_REAL="$(cd "$CONFIG_DIR" && pwd -P)"
-  EXISTED=1
-else
-  CONFIG_REAL="$CONFIG_DIR"
-  EXISTED=0
-fi
-case "$CONFIG_DIR" in *[[:space:]]*) say "warning: the config path contains whitespace; the agent prompts use it unquoted" ;; esac
 
 REINSTALL=0
 if [ -f "$BACKUP_DIR/INFO" ]; then
