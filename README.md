@@ -1,0 +1,100 @@
+# OpenCode parallel workflow
+
+An orchestrator for [OpenCode](https://opencode.ai) 2.x. It splits a request into independent tasks, has subagents implement them at the same time in separate git worktrees, then combines the results, runs your tests on the combined change, and applies it only if they pass.
+
+The installer backs up your whole global OpenCode config first, and the uninstaller puts that backup back.
+
+## How it works
+
+The default agent becomes `orchestrator`. It never touches files itself; it hands every step to one of three subagents:
+
+| Agent | Does |
+| --- | --- |
+| **Explore** | Read-only lookups and investigation |
+| **General** | Git, worktrees, integration, running commands and scripts |
+| **Implementer** | Source and test changes, with focused tests |
+
+A small change goes to a single Implementer in your checkout. For a larger change with independent parts:
+
+1. **Split.** The orchestrator divides the work into tasks that own distinct files. The exact shared signatures go into every prompt that implements or calls them, so the tasks can run at the same time.
+2. **Prepare.** `opencode-parallel prepare` creates one branch and worktree per task, outside your project (`../.opencode-worktrees/`).
+3. **Implement.** All Implementers run in parallel. Each one works only in its own worktree, runs its tests and commits.
+4. **Integrate.** `opencode-parallel integrate` cherry-picks every task's commits into an integration worktree and runs the combined test commands there. Only if they pass does it fast-forward your checkout.
+5. **Fix.** A failing test, a conflict or a missed requirement goes to one Implementer in the integration worktree, then integration runs again.
+
+Safety rules:
+
+- Nothing is ever pushed, reset, stashed, cleaned or force-updated.
+- Git refuses to overwrite your uncommitted or untracked files in the checkout.
+- Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended).
+- Implementers cannot push, merge, reset, clean or create worktrees.
+- Every test command goes through `opencode-bounded`. It stops a command after 2 minutes without output or 10 minutes in total, and kills everything that command started, so a hanging test cannot stall the run.
+
+The `subagent-guard` plugin refuses orchestrator calls that would waste a round trip:
+
+- re-prompting a child that is still running
+- empty or duplicate launches
+- a second Implementer on the same worktree
+- integrating while a task is still being written
+- an Implementer running tests outside `opencode-bounded`
+
+No agent pins a model. Every agent uses the model you pick in OpenCode.
+
+## Requirements
+
+- OpenCode 2.x
+- git, bash, and Python 3.9 or newer
+- Linux or macOS
+
+## Install
+
+Download `opencode-parallel-workflow-v1.0.0.zip` from [Releases](../../releases), then:
+
+```sh
+unzip opencode-parallel-workflow-v1.0.0.zip
+cd opencode-parallel-workflow
+./install.sh
+```
+
+The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. Then restart OpenCode (`opencode service restart` if the background service is running).
+
+What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
+
+- **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again refreshes the workflow files and keeps that first backup.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`.
+- **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept.
+- **Edits `opencode.json` or `opencode.jsonc`:**
+  - sets `default_agent` to `orchestrator`
+  - defines the `orchestrator` and `implementer` agents
+  - stops `build`, `general` and `explore` from starting subagents, and stops `explore` from editing files
+
+  Your providers, models, MCP servers, plugins and other agents stay as they are. Agents written in the older `agent` format get the new rules in that same format. Comments in a `.jsonc` file are not kept in the edited file; the original is in the backup.
+
+## Uninstall
+
+```sh
+~/.local/share/opencode-parallel-workflow/uninstall.sh
+```
+
+This restores the backup, so your config is exactly what it was before the first install. The config as it is at uninstall time, including anything you changed after installing, is moved to `~/.local/share/opencode-parallel-workflow/config-before-uninstall-DATE/`, not deleted. Restart OpenCode afterwards.
+
+## Tests
+
+`tests/install-test.sh` installs, reinstalls and uninstalls into temporary home directories and checks that the original config comes back byte for byte. Its cases cover:
+
+- no existing config
+- a v2 `opencode.json` with your own agents and files
+- a v1-format `opencode.jsonc` with comments
+- a symlinked config directory
+- a custom `XDG_CONFIG_HOME`
+- a config file that cannot be parsed
+
+It never touches your real config.
+
+```sh
+tests/install-test.sh
+```
+
+## License
+
+MIT
