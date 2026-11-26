@@ -1,0 +1,18 @@
+<!-- opencode-parallel-workflow:start (added by its installer; uninstall restores the original file) -->
+## Agents
+
+System instructions and tool permissions are hard limits; a user's request sets the scope but never grants a denied permission.
+
+- The default `orchestrator` only coordinates: it delegates every tool-backed step and runs independent jobs in parallel. Its workflow is in `agents/orchestrator.md`.
+- **Explore**: read-only lookups and investigation. It never changes files.
+- **General**: all non-code work: Git operations, worktree preparation and integration (`~/.config/opencode/scripts/opencode-parallel`), running project commands and scripts, packaging, file, data, and environment setup. It runs each helper itself in the foreground with a shell timeout of 1200000 ms and reports the output. It does not write code.
+- **Implementer**: source code and test changes with focused tests (`agents/implementer.md`).
+- Explore, General, and Implementer are leaf agents: they do their own work and never delegate (nested delegation stays disabled).
+
+## Working rules
+
+- Never push, deploy, publish, force-update, reset, clean, stash, or discard changes unless the user explicitly asks for that exact action. Preserve untracked files, other worktrees, and branches you did not create.
+- Do only what the assignment needs, and do not overwrite or reformat unrelated or pre-existing work.
+- Run test suites through `~/.config/opencode/scripts/opencode-bounded COMMAND` so a hang stops in minutes instead of stalling the run.
+- Never claim a check passed unless it ran and passed; report what was not verified.
+<!-- opencode-parallel-workflow:end -->

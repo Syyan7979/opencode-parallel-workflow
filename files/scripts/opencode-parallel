@@ -168,7 +168,7 @@ def check_sources(project, sources, report):
             raise Stop(2, f"invalid task ID {task!r}")
         branch = f"opencode/task-{task}"
         if not rev(project, branch):
-            raise Stop(2, f"source {task}: branch {branch} does not exist (prepare it with opencode-worktree)")
+            raise Stop(2, f"source {task}: branch {branch} does not exist (prepare it with opencode-parallel prepare)")
         path = next((p for p, b in worktrees.items() if b == branch), None)
         if path:
             changed = [line[3:] for line in git(path, "status", "--porcelain", "--untracked-files=no").stdout.splitlines()]

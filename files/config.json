@@ -1,0 +1,35 @@
+{
+  "default_agent": "orchestrator",
+  "replace_agents": {
+    "orchestrator": {
+      "mode": "primary",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "deny" },
+        { "action": "glob", "resource": "*", "effect": "deny" },
+        { "action": "grep", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "implementer": {
+      "mode": "subagent",
+      "permissions": [
+        { "action": "external_directory", "resource": "*", "effect": "allow" }
+      ]
+    }
+  },
+  "add_rules": {
+    "build": [
+      { "action": "subagent", "resource": "*", "effect": "deny" }
+    ],
+    "general": [
+      { "action": "subagent", "resource": "*", "effect": "deny" }
+    ],
+    "explore": [
+      { "action": "subagent", "resource": "*", "effect": "deny" },
+      { "action": "edit", "resource": "*", "effect": "deny" }
+    ]
+  }
+}

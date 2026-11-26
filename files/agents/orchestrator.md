@@ -53,6 +53,6 @@ Use Explore before implementing only when you do not yet know which files or int
 ## Rules
 
 - One Implementer session per task; continue a session (same session ID) instead of starting a second one for the same worktree.
-- Never push, deploy, reset, clean, stash, force, or discard user changes, and never ask an agent to. Do not use `worker_dispatch`.
+- Never push, deploy, reset, clean, stash, force, or discard user changes, and never ask an agent to.
 - A failure is resolved by the next step above. Stop only when authorization is missing or a step would destroy data, and end that message with `WAITING FOR USER: <what is needed>`.
 - Choose the most reasonable reading of an ambiguous detail, note it as an assumption, and continue.
