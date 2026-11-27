@@ -3,14 +3,21 @@
 
     opencode-parallel prepare PROJECT TASK-ID [TASK-ID ...] [--base REF] [--allow-dirty]
     opencode-parallel integrate PROJECT RUN-ID --source TASK-ID [--source ...] --verify "CMD" [--verify ...] [--apply]
+    opencode-parallel stash PROJECT
+    opencode-parallel unstash PROJECT
     opencode-parallel list PROJECT
 
 prepare: one branch `opencode/task-ID` and one worktree per task from the checkout's HEAD (or --base),
 outside the project at PARENT/.opencode-worktrees/NAME-HASH/tasks/ID. An existing task worktree is
 reported, never recreated or repurposed. When tracked files in the checkout have uncommitted changes,
-it prepares nothing and exits 5, so the user decides before any work starts: commit them, or
-continue with --allow-dirty (they are not in the worktrees, and the final apply is refused if the
+it prepares nothing and exits 5, so the user decides before any work starts: commit them, stash them,
+or continue with --allow-dirty (they are not in the worktrees, and the final apply is refused if the
 change touches them).
+
+stash: sets the checkout's uncommitted changes to tracked files aside (`git stash push`, untracked
+files stay). unstash: restores the newest stash made by `stash`, staged changes included, and drops
+it. On a conflict with the applied change it leaves the conflict markers for the user and keeps the
+stash (exit 3); if the restore would overwrite newer edits, it changes nothing (exit 4).
 
 integrate:
 1. Each source is a task branch. A source whose worktree has uncommitted changes is refused.
@@ -27,8 +34,8 @@ integrate:
    onto it and verified again first. Nothing is ever stashed, reset, cleaned, forced, or pushed.
 
 Exit codes: 0 done, 1 verification failed, 2 refused (bad input or source), 3 conflict to resolve in
-the integration worktree, 4 apply refused by the checkout's state, 5 prepare refused: the
-checkout has uncommitted changes.
+the integration worktree (or, for unstash, in the checkout), 4 apply or restore refused by the
+checkout's state, 5 prepare refused: the checkout has uncommitted changes.
 """
 import argparse
 import hashlib
@@ -44,6 +51,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TASK_ID = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
 PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
+STASH_LABEL = "opencode-parallel: uncommitted changes set aside for a parallel run"
 
 
 class Stop(Exception):
@@ -115,8 +123,9 @@ def prepare(args):
     dirty = uncommitted(project)
     if dirty and not args.allow_dirty:
         raise Stop(5, f"the checkout has uncommitted changes: {names(dirty)}. Nothing was prepared. Ask the user "
-                      "before any work starts whether to commit them or continue without them (prepare again "
-                      "with --allow-dirty; the final apply is refused if the change touches those files).")
+                      "before any work starts whether to commit them, stash them (`opencode-parallel stash "
+                      f"{project}`), or continue without them (prepare again with --allow-dirty; the final apply "
+                      "is refused if the change touches those files).")
     worktrees = registered(project)
     lines, failed = [], False
     for task in args.tasks:
@@ -142,6 +151,49 @@ def prepare(args):
         print("note: uncommitted changes in the checkout are not in the worktrees and were left untouched: "
               + names(dirty))
     return 1 if failed else 0
+
+
+def stash(args):
+    project = toplevel(args.project)
+    dirty = uncommitted(project)
+    if not dirty:
+        print("clean: no uncommitted changes to stash")
+        return 0
+    git(project, "stash", "push", "--quiet", "-m", f"{STASH_LABEL} ({time.strftime('%Y-%m-%d %H:%M:%S')})")
+    print(f"stashed {rev(project, 'refs/stash')[:12]}: {names(dirty)}")
+    print(f"restore with: opencode-parallel unstash {project}")
+    return 0
+
+
+def unstash(args):
+    project = toplevel(args.project)
+    found = None
+    for line in git(project, "stash", "list", "--format=%gd%x00%H%x00%gs").stdout.splitlines():
+        ref, sha, subject = line.split("\0", 2)
+        if STASH_LABEL in subject:
+            found = ref, sha
+            break
+    if not found:
+        raise Stop(2, "no stash made by opencode-parallel stash in this repository")
+    ref, sha = found
+    if unmerged(project):
+        raise Stop(4, f"the checkout has unresolved conflicts ({names(unmerged(project))}); nothing restored, "
+                      f"the stash is kept as {ref} ({sha[:12]})")
+    files = git(project, "stash", "show", "--name-only", sha).stdout.split()
+    result = git(project, "stash", "apply", "--index", sha, check=False)
+    if result.returncode and "without --index" in result.stderr + result.stdout:
+        result = git(project, "stash", "apply", sha, check=False)  # refused before changing anything
+    conflicted = unmerged(project)
+    if conflicted:
+        raise Stop(3, f"restored with conflicts in {names(conflicted)}: the applied change and the stashed edits "
+                      "touch the same lines. Resolve the conflict markers in those files, then `git restore "
+                      f"--staged` them. The stash is kept as {ref} ({sha[:12]}) until you `git stash drop {ref}`.")
+    if result.returncode:
+        detail = " ".join((result.stderr.strip() or result.stdout.strip()).split())
+        raise Stop(4, f"nothing restored, the stash is kept as {ref} ({sha[:12]}): {detail}")
+    git(project, "stash", "drop", "--quiet", ref)
+    print(f"restored {names(files)} and dropped the stash {sha[:12]}")
+    return 0
 
 
 def list_worktrees(args):
@@ -371,6 +423,12 @@ def main(argv=None):
     r.add_argument("--apply", action="store_true")
     r.add_argument("--allow-rewrite", action="append", default=[], metavar="PATH")
     r.set_defaults(func=run)
+    s = sub.add_parser("stash", help="set the checkout's uncommitted changes aside before a run")
+    s.add_argument("project", type=Path)
+    s.set_defaults(func=stash)
+    u = sub.add_parser("unstash", help="restore the changes `stash` set aside")
+    u.add_argument("project", type=Path)
+    u.set_defaults(func=unstash)
     l = sub.add_parser("list", help="list task and integration worktrees")
     l.add_argument("project", type=Path)
     l.set_defaults(func=list_worktrees)
