@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 (2026-11-27)
+
+- Fixed: a subagent could stop a run to ask you a question directly. OpenCode denies the question tool to General and Explore by default, but a global allow-all permission rule overrides that, and a General integration run stopped on "should --apply fast-forward the checkout?". The installer now denies `question` for General and Explore, so only the Orchestrator asks you anything. A conflict a subagent cannot settle goes back to the Orchestrator.
+- Fixed: the Orchestrator could tell General to run the integrate command with `--apply` and also to keep the checkout unchanged. The integrate step now says the checkout moves only through `--apply`, and that General is never told to keep it unchanged.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.1 (2026-11-27)
 
 - Fixed: a run could stall after `prepare`. If an unrelated job was still running when the worktrees became ready, the Orchestrator waited for it instead of launching the Implementers. When that job finished, it believed preparation had not returned yet and stopped until you asked what was happening. It now acts on each notification as soon as everything the next step needs has arrived, and launches the Implementers in the response that receives `prepare`'s `ready` lines.
