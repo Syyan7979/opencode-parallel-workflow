@@ -17,14 +17,15 @@ The default agent becomes `orchestrator`. It never touches files itself; it hand
 A small change goes to a single Implementer in your checkout. For a larger change with independent parts:
 
 1. **Split.** The orchestrator divides the work into tasks that own distinct files. The exact shared signatures go into every prompt that implements or calls them, so the tasks can run at the same time.
-2. **Prepare.** `opencode-parallel prepare` creates one branch and worktree per task, outside your project (`../.opencode-worktrees/`).
+2. **Prepare.** `opencode-parallel prepare` creates one branch and worktree per task, outside your project (`../.opencode-worktrees/`). If your checkout has uncommitted changes, it prepares nothing. The orchestrator then asks you, before any work starts, whether to commit them, stash them until the run is done, or continue without them.
 3. **Implement.** All Implementers run in parallel. Each one works only in its own worktree, runs its tests and commits.
 4. **Integrate.** `opencode-parallel integrate` cherry-picks every task's commits into an integration worktree and runs the combined test commands there. Only if they pass does it fast-forward your checkout.
 5. **Fix.** A failing test, a conflict or a missed requirement goes to one Implementer in the integration worktree, then integration runs again.
+6. **Restore.** If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
 
 Safety rules:
 
-- Nothing is ever pushed, reset, stashed, cleaned or force-updated.
+- Nothing is ever pushed, reset, cleaned or force-updated. Your changes are stashed only if you choose that.
 - Git refuses to overwrite your uncommitted or untracked files in the checkout.
 - Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended).
 - Implementers cannot push, merge, reset, clean or create worktrees.
@@ -48,10 +49,10 @@ No agent pins a model. Every agent uses the model you pick in OpenCode.
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.0.0.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.1.0.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.0.0.zip
+unzip opencode-parallel-workflow-v1.1.0.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```
@@ -60,7 +61,7 @@ The installer shows what it will change and asks before it changes anything. Pas
 
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
-- **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again refreshes the workflow files and keeps that first backup.
+- **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
 - **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept.
 - **Edits `opencode.json` or `opencode.jsonc`:**
