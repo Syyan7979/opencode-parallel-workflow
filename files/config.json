@@ -25,11 +25,13 @@
       { "action": "subagent", "resource": "*", "effect": "deny" }
     ],
     "general": [
-      { "action": "subagent", "resource": "*", "effect": "deny" }
+      { "action": "subagent", "resource": "*", "effect": "deny" },
+      { "action": "question", "resource": "*", "effect": "deny" }
     ],
     "explore": [
       { "action": "subagent", "resource": "*", "effect": "deny" },
-      { "action": "edit", "resource": "*", "effect": "deny" }
+      { "action": "edit", "resource": "*", "effect": "deny" },
+      { "action": "question", "resource": "*", "effect": "deny" }
     ]
   }
 }

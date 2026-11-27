@@ -95,7 +95,8 @@ check "mcp kept" [ "$(value "$C/opencode.json" mcp docs type)" = '"remote"' ]
 check "top-level permissions kept" [ "$(value "$C/opencode.json" permissions)" = '[{"action": "edit", "effect": "ask", "resource": "*"}]' ]
 check "other agents kept" [ "$(value "$C/opencode.json" agents reviewer mode)" = '"subagent"' ]
 check "build keeps its rule and cannot delegate" [ "$(value "$C/opencode.json" agents build permissions)" = '[{"action": "shell", "effect": "deny", "resource": "rm *"}, {"action": "subagent", "effect": "deny", "resource": "*"}]' ]
-check "explore cannot delegate or edit" [ "$(value "$C/opencode.json" agents explore permissions)" = '[{"action": "subagent", "effect": "deny", "resource": "*"}, {"action": "edit", "effect": "deny", "resource": "*"}]' ]
+check "general cannot delegate or ask the user" [ "$(value "$C/opencode.json" agents general permissions)" = '[{"action": "subagent", "effect": "deny", "resource": "*"}, {"action": "question", "effect": "deny", "resource": "*"}]' ]
+check "explore cannot delegate, edit or ask the user" [ "$(value "$C/opencode.json" agents explore permissions)" = '[{"action": "subagent", "effect": "deny", "resource": "*"}, {"action": "edit", "effect": "deny", "resource": "*"}, {"action": "question", "effect": "deny", "resource": "*"}]' ]
 check "orchestrator only delegates" grep -q '"subagent"' "$C/opencode.json"
 check "four-space indent kept" grep -q '^    "provider"' "$C/opencode.json"
 check "AGENTS.md keeps the user's rules first" [ "$(head -n 1 "$C/AGENTS.md")" = '# My rules' ]
@@ -127,7 +128,7 @@ EOF
 before="$(snapshot "$C")"
 install
 check "v1 build gets task deny and keeps bash ask" [ "$(value "$C/opencode.jsonc" agent build permission)" = '{"bash": "ask", "task": "deny"}' ]
-check "v1 string permission becomes an object" [ "$(value "$C/opencode.jsonc" agent general permission)" = '{"*": "ask", "task": "deny"}' ]
+check "v1 string permission becomes an object" [ "$(value "$C/opencode.jsonc" agent general permission)" = '{"*": "ask", "question": "deny", "task": "deny"}' ]
 check "no v2 build entry shadows the v1 one" py 'import json, sys; sys.exit("build" in json.load(open(sys.argv[1]))["agents"])' "$C/opencode.jsonc"
 check "string with // survives" [ "$(value "$C/opencode.jsonc" agent orchestrator prompt)" = '"old // not a comment"' ]
 check "workflow orchestrator defined" [ "$(value "$C/opencode.jsonc" agents orchestrator mode)" = '"primary"' ]
