@@ -7,6 +7,7 @@
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
 //   - an Implementer running a test suite outside opencode-bounded.
 // Every internal failure fails open. Refusals are logged to $XDG_STATE_HOME/opencode/subagent-guard.jsonl.
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -18,7 +19,7 @@ const MIN_TASK_CHARS = 12
 const EMPTY_TASK = /\b(?:no (?:work|task)\b|nothing to do|stand by|^\s*(?:wait|hold|noop|no-op)\b)/i
 // A follow-up that only acknowledges a finished child wakes it for nothing (seen in the first new-pipeline run).
 const ACK_ONLY = /\b(?:stand by|no (?:further )?(?:follow-up|action) (?:is )?needed|nothing (?:more|else) (?:to do|is needed))\b/i
-const INTEGRATE = /\bopencode-parallel\s+integrate\s+(?:"[^"]+"|'[^']+'|\S+)\s+([A-Za-z0-9][\w.-]*)/
+const INTEGRATE = /\bopencode-parallel\s+integrate\s+(?:"[^"]+"|'[^']+'|\S+)(?:\s+([A-Za-z0-9][\w.-]*))?/
 const TEST_RUNNER = new RegExp("^(?:" + [
   String.raw`python[\d.]*\s+-m\s+(?:unittest|pytest)`, String.raw`pytest`, String.raw`py\.test`, String.raw`tox`, String.raw`nox`,
   String.raw`node\s+(?:--[\w-]+(?:=\S+)?\s+)*--test`, String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test`, String.raw`(?:npx\s+)?(?:jest|vitest|mocha)`,
@@ -73,6 +74,13 @@ export function integrationSources(prompt) {
   return new Set([...String(prompt ?? "").matchAll(/--source[=\s]+["']?([A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?)/g)].map((m) => m[1]))
 }
 
+/** The integration's name when the command gives no RUN-ID; the same as opencode-parallel's default_run_id. */
+export function integrationName(sources) {
+  const names = [...new Set(sources)].sort()
+  const digest = createHash("sha256").update(names.join("\0")).digest("hex").slice(0, 8)
+  return `${names[0].slice(0, 40).replace(/[._-]+$/, "")}-${digest}`
+}
+
 async function running(records, isRunning) {
   const flags = await Promise.all(records.map((record) => isRunning(record.id)))
   return records.filter((_, index) => flags[index])
@@ -114,8 +122,9 @@ export async function decide(input, records, isRunning) {
     }
   }
   const integration = prompt.match(INTEGRATE)
-  if (integration) {
-    const keys = new Set([...integrationSources(prompt)].map((id) => `task:${id}`)).add(`integration:${integration[1]}`)
+  const sources = integration ? [...integrationSources(prompt)] : []
+  if (integration && (integration[1] || sources.length)) {
+    const keys = new Set(sources.map((id) => `task:${id}`)).add(`integration:${integration[1] ?? integrationName(sources)}`)
     const busy = await running(records.filter((r) => r.agent === "implementer" && keys.has(r.key)), isRunning)
     if (busy.length) {
       return `${busy.map(short).join(", ")} is still working on this integration's code. Integrate in the response to its ` +

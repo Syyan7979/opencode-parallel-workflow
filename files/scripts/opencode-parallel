@@ -2,7 +2,7 @@
 """Parallel task worktrees: prepare them, then combine, test, and apply their commits.
 
     opencode-parallel prepare PROJECT TASK-ID [TASK-ID ...] [--base REF] [--allow-dirty]
-    opencode-parallel integrate PROJECT RUN-ID --source TASK-ID [--source ...] --verify "CMD" [--verify ...] [--apply]
+    opencode-parallel integrate PROJECT [RUN-ID] --source TASK-ID [--source ...] --verify "CMD" [--verify ...] [--apply]
     opencode-parallel stash PROJECT
     opencode-parallel unstash PROJECT
     opencode-parallel list PROJECT
@@ -22,7 +22,9 @@ stash (exit 3); if the restore would overwrite newer edits, it changes nothing (
 integrate:
 1. Each source is a task branch. A source whose worktree has uncommitted changes is refused.
 2. The integration worktree (branch `opencode/integrate-RUN-ID`, at .../integrations/RUN-ID) starts at
-   the checkout's HEAD. Each source's commits are cherry-picked (-x) in the order given; commits picked
+   the checkout's HEAD. RUN-ID defaults to a name made from the sources (the first task ID in sorted
+   order plus a hash of them all), so the identical command reruns the same integration and a new set
+   of tasks gets a new one. Each source's commits are cherry-picked (-x) in the order given; commits picked
    on an earlier run are skipped, so rerunning after a fix picks up only what is new. Commits made
    directly in the integration worktree (conflict resolutions, fixes) are kept. Only reruns reuse a
    RUN-ID: an integration worktree that lacks a source's starting commit was made by an earlier run
@@ -265,6 +267,13 @@ def rebasing(path):
     return None
 
 
+def default_run_id(sources):
+    """The integration's name when none is given: stable for one set of tasks, new for another."""
+    names = sorted(set(sources))
+    digest = hashlib.sha256("\0".join(names).encode()).hexdigest()[:8]
+    return f"{names[0][:40].rstrip('._-')}-{digest}"
+
+
 def integration_worktree(project, run_id, branches):
     path = worktree_root(project) / "integrations" / run_id
     branch = f"opencode/integrate-{run_id}"
@@ -276,7 +285,8 @@ def integration_worktree(project, run_id, branches):
                         head, check=False).returncode]
         if older:
             raise Stop(2, f"RUN-ID {run_id} belongs to an earlier run: its integration worktree {path} was made from an "
-                          f"older base and lacks the commit {', '.join(older)} started from. Rerun with a new RUN-ID.")
+                          f"older base and lacks the commit {', '.join(older)} started from. Rerun with a new RUN-ID "
+                          "after PROJECT (`integrate PROJECT NEW-NAME --source ...`).")
         return path, branch
     if path.exists() or rev(project, branch):
         raise Stop(2, f"{path} or branch {branch} exists but is not this run's integration worktree; use a new RUN-ID")
@@ -399,14 +409,15 @@ def rewrites(project, path, allowed):
 
 def run(args):
     project = toplevel(args.project)
-    if not TASK_ID.match(args.run_id):
+    if args.run_id is not None and not TASK_ID.match(args.run_id):
         raise Stop(2, f"invalid RUN-ID {args.run_id!r}")
     if args.apply and not args.verify:
         raise Stop(2, "--apply needs at least one --verify command: only tested code is applied")
     report = []
     branches = check_sources(project, args.source, report)
-    path, branch = integration_worktree(project, args.run_id, branches)
-    report.insert(0, f"integration {args.run_id}: {path}")
+    run_id = args.run_id or default_run_id(branches)
+    path, branch = integration_worktree(project, run_id, branches)
+    report.insert(0, f"integration {run_id}: {path}")
     try:
         finish_in_progress(path)
         pick(project, path, branches, report)
@@ -436,7 +447,7 @@ def main(argv=None):
     p.set_defaults(func=prepare)
     r = sub.add_parser("integrate", help="pick, verify, and optionally apply")
     r.add_argument("project", type=Path)
-    r.add_argument("run_id")
+    r.add_argument("run_id", nargs="?", help="defaults to a name made from the sources")
     r.add_argument("--source", action="append", required=True)
     r.add_argument("--verify", action="append", default=[])
     r.add_argument("--apply", action="store_true")
