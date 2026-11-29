@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.5 (2026-11-29)
+
+- Fixed: every subagent ran the project's per-session routine. Each Explore, General and Implementer is its own OpenCode session, so a project rule like "every session reads the roadmap and worklog first" ran in all of them. In the run that surfaced it, that pulled about 320k tokens of roadmap and worklog text into subagents that never needed it and pushed the long tasks into compaction, after which they re-read their files. Subagents now skip a project's session routines (a start-of-session briefing, reading status or history docs, progress reports) and still follow its coding, testing and Git rules. Projects without such routines are unaffected.
+- Fixed: the orchestrator could get around "never poll a running child" by launching a new General to look at a running job's progress, processes or partial output. A render phase launched 114 Generals in 55 minutes that way, each also costing the orchestrator a turn. It no longer does, and a job that produces files (renders, builds, exports) checks them and reports the evidence itself.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.4 (2026-11-29)
 
 - Fixed: the first integration in a session usually missed. The orchestrator had to make up a RUN-ID, and it kept using the hash from the worktree folder name (for example `my-app-4f1c2a9e7b30`), so every session shared one integration worktree. Up to 1.1.2 that could replay an earlier run's history; with 1.1.3 the helper refuses it, which still cost a refused call and a retry with a new ID. `opencode-parallel integrate` now names each integration after its tasks when no RUN-ID is given, and the orchestrator no longer passes one. Rerunning the identical command continues the same integration, and an explicit RUN-ID still works.
