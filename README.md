@@ -16,18 +16,19 @@ The default agent becomes `orchestrator`. It never touches files itself; it hand
 
 A small change goes to a single Implementer in your checkout. For a larger change with independent parts:
 
-1. **Split.** The orchestrator divides the work into tasks that own distinct files. The exact shared signatures go into every prompt that implements or calls them, so the tasks can run at the same time.
+1. **Split.** The orchestrator first writes the shared contract (signatures, record fields, enums, ranges), then splits the work by feature into tasks of similar size that own distinct files. The contract goes into every prompt that implements or uses it, so the tasks run at the same time, including data, fixtures and docs written against it.
 2. **Prepare.** `opencode-parallel prepare` creates one branch and worktree per task, outside your project (`../.opencode-worktrees/`). If your checkout has uncommitted changes, it prepares nothing. The orchestrator then asks you, before any work starts, whether to commit them, stash them until the run is done, or continue without them.
 3. **Implement.** All Implementers run in parallel. Each one works only in its own worktree, runs its tests and commits.
 4. **Integrate.** `opencode-parallel integrate` cherry-picks every task's commits into an integration worktree and runs the combined test commands there. Only if they pass does it fast-forward your checkout.
 5. **Fix.** A failing test, a conflict or a missed requirement goes to one Implementer in the integration worktree, then integration runs again.
-6. **Restore.** If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
+6. **Record and restore.** If your project keeps a worklog or changelog, one Implementer records the applied commits there after the apply. Parallel tasks never append to it, so they cannot conflict on it. If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
 
 Safety rules:
 
 - Nothing is ever pushed, reset, cleaned or force-updated. Your changes are stashed only if you choose that.
 - Git refuses to overwrite your uncommitted or untracked files in the checkout.
 - Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended).
+- An integration worktree left by an earlier run is never reused, so its old history is never replayed into your checkout.
 - Implementers cannot push, merge, reset, clean or create worktrees.
 - Every test command goes through `opencode-bounded`. It stops a command after 2 minutes without output or 10 minutes in total, and kills everything that command started, so a hanging test cannot stall the run.
 
