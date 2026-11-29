@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.4 (2026-11-29)
+
+- Fixed: the first integration in a session usually missed. The orchestrator had to make up a RUN-ID, and it kept using the hash from the worktree folder name (for example `my-app-4f1c2a9e7b30`), so every session shared one integration worktree. Up to 1.1.2 that could replay an earlier run's history; with 1.1.3 the helper refuses it, which still cost a refused call and a retry with a new ID. `opencode-parallel integrate` now names each integration after its tasks when no RUN-ID is given, and the orchestrator no longer passes one. Rerunning the identical command continues the same integration, and an explicit RUN-ID still works.
+- `subagent-guard` works out the same name, so a rerun still waits for a fixer working in that integration worktree.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.3 (2026-11-29)
 
 - Fixed: one Implementer could end up with nearly all of the code. The orchestrator split work by file ownership and asked an Implementer to design the new data contract, so every feature that touched the same few files landed in one task, and the tasks that needed only the contract (fixtures, the authoring kit) waited for a later round. The orchestrator now writes every shared contract itself, splits by feature into tasks of similar size, gives each new component its own file, and runs everything that only needs the contract in the same round.
