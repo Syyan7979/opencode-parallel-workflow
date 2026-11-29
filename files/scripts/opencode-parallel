@@ -24,14 +24,17 @@ integrate:
 2. The integration worktree (branch `opencode/integrate-RUN-ID`, at .../integrations/RUN-ID) starts at
    the checkout's HEAD. Each source's commits are cherry-picked (-x) in the order given; commits picked
    on an earlier run are skipped, so rerunning after a fix picks up only what is new. Commits made
-   directly in the integration worktree (conflict resolutions, fixes) are kept.
+   directly in the integration worktree (conflict resolutions, fixes) are kept. Only reruns reuse a
+   RUN-ID: an integration worktree that lacks a source's starting commit was made by an earlier run
+   from an older base and is refused (exit 2), so its old history is never replayed.
 3. Every --verify command runs there under opencode-bounded's hang limits. A pass is remembered for
    that exact tree and command list, so an unchanged rerun does not test again. The integration also
    fails when it deletes most of a file that already existed (at least half of 10+ lines, for example a
    README rewritten instead of extended), unless that path is passed with --allow-rewrite.
 4. --apply (only after a pass) fast-forwards the checkout. Git itself refuses to overwrite
    uncommitted or untracked files there. If the checkout moved on, the integration branch is rebased
-   onto it and verified again first. Nothing is ever stashed, reset, cleaned, forced, or pushed.
+   onto it and verified again first; a rebase stopped by a conflict continues on the rerun once the
+   files are resolved. Nothing is ever stashed, reset, cleaned, forced, or pushed.
 
 Exit codes: 0 done, 1 verification failed, 2 refused (bad input or source), 3 conflict to resolve in
 the integration worktree (or, for unstash, in the checkout), 4 apply or restore refused by the
@@ -253,11 +256,27 @@ def check_sources(project, sources, report):
     return branches
 
 
-def integration_worktree(project, run_id):
+def rebasing(path):
+    """The branch a rebase in progress in this worktree is rewriting (its worktree is then detached)."""
+    for name in ("rebase-merge", "rebase-apply"):
+        head = git_path(path, name) / "head-name"
+        if head.exists():
+            return head.read_text().strip().removeprefix("refs/heads/")
+    return None
+
+
+def integration_worktree(project, run_id, branches):
     path = worktree_root(project) / "integrations" / run_id
     branch = f"opencode/integrate-{run_id}"
     known = registered(project)
-    if known.get(path.resolve()) == branch:
+    if path.resolve() in known and branch in (known[path.resolve()], rebasing(path)):
+        head, checkout = rev(path, "HEAD"), rev(project, "HEAD")
+        older = [task for task, source in branches.items()
+                 if git(path, "merge-base", "--is-ancestor", git(project, "merge-base", checkout, source).stdout.strip(),
+                        head, check=False).returncode]
+        if older:
+            raise Stop(2, f"RUN-ID {run_id} belongs to an earlier run: its integration worktree {path} was made from an "
+                          f"older base and lacks the commit {', '.join(older)} started from. Rerun with a new RUN-ID.")
         return path, branch
     if path.exists() or rev(project, branch):
         raise Stop(2, f"{path} or branch {branch} exists but is not this run's integration worktree; use a new RUN-ID")
@@ -386,7 +405,7 @@ def run(args):
         raise Stop(2, "--apply needs at least one --verify command: only tested code is applied")
     report = []
     branches = check_sources(project, args.source, report)
-    path, branch = integration_worktree(project, args.run_id)
+    path, branch = integration_worktree(project, args.run_id, branches)
     report.insert(0, f"integration {args.run_id}: {path}")
     try:
         finish_in_progress(path)
