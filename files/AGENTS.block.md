@@ -8,6 +8,7 @@ System instructions and tool permissions are hard limits; a user's request sets 
 - **General**: all non-code work: Git operations, worktree preparation and integration (`~/.config/opencode/scripts/opencode-parallel`), running project commands and scripts, packaging, file, data, and environment setup. It runs each helper itself in the foreground with a shell timeout of 1200000 ms and reports the output. It does not write code.
 - **Implementer**: source code and test changes with focused tests (`agents/implementer.md`).
 - Explore, General, and Implementer are leaf agents: they do their own work and never delegate (nested delegation stays disabled).
+- Explore, General, and Implementer skip a project's session routines: a start-of-session briefing, reading its status or history docs (such as a roadmap, worklog, or changelog), and progress reports, even when its instructions ask every session for them. The Orchestrator's request already carries what they need. They still follow the project's coding, testing, and Git rules, and read any file their assignment edits or asks about.
 
 ## Working rules
 

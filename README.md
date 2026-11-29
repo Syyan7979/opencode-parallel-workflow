@@ -64,7 +64,7 @@ What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`)
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
 - **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`.
-- **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept.
+- **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
   - sets `default_agent` to `orchestrator`
   - defines the `orchestrator` and `implementer` agents
