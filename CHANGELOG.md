@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3 (2026-11-29)
+
+- Fixed: one Implementer could end up with nearly all of the code. The orchestrator split work by file ownership and asked an Implementer to design the new data contract, so every feature that touched the same few files landed in one task, and the tasks that needed only the contract (fixtures, the authoring kit) waited for a later round. The orchestrator now writes every shared contract itself, splits by feature into tasks of similar size, gives each new component its own file, and runs everything that only needs the contract in the same round.
+- Fixed: parallel tasks all appended to the project's worklog or changelog, so their commits conflicted with each other at integration, and the SHAs they recorded changed when the commits were cherry-picked. Tasks no longer edit such logs; after the apply, one Implementer records the applied commits.
+- Fixed: `opencode-parallel integrate` reused any integration worktree named after the RUN-ID, including one an earlier run left on an older base. It then replayed that base's history (123 commits for a one-commit task in the case that surfaced it), stopping on conflict after conflict in files no task touched, and could apply the earlier run's unapplied work. It now refuses such a worktree (exit 2), and the orchestrator picks a new RUN-ID for each integration instead of reusing a hash from a path.
+- Fixed: a conflict while `--apply` rebased onto a checkout that had moved on left the integration worktree detached, so the rerun refused it instead of continuing the rebase. The rerun now resumes the rebase once the files are resolved.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.2 (2026-11-27)
 
 - Fixed: a subagent could stop a run to ask you a question directly. OpenCode denies the question tool to General and Explore by default, but a global allow-all permission rule overrides that, and a General integration run stopped on "should --apply fast-forward the checkout?". The installer now denies `question` for General and Explore, so only the Orchestrator asks you anything. A conflict a subagent cannot settle goes back to the Orchestrator.
