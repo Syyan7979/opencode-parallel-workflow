@@ -39,6 +39,7 @@ The `subagent-guard` plugin refuses orchestrator calls that would waste a round 
 - a second Implementer on the same worktree
 - integrating while a task is still being written
 - an Implementer running tests outside `opencode-bounded`
+- a question to you whose options name no outcome (Continue, Pause, Yes): questions are only for decisions the orchestrator cannot make
 
 No agent pins a model. Every agent uses the model you pick in OpenCode.
 

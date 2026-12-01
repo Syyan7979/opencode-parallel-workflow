@@ -5,7 +5,9 @@
 //   - an empty launch, or an identical one that is already running,
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
-//   - an Implementer running a test suite outside opencode-bounded.
+//   - an Implementer running a test suite outside opencode-bounded,
+//   - an Orchestrator question whose only options are to continue or pause: it asks for no decision and
+//     stalls the run until the user clicks.
 // Every internal failure fails open. Refusals are logged to $XDG_STATE_HOME/opencode/subagent-guard.jsonl.
 import { createHash } from "node:crypto"
 import fs from "node:fs"
@@ -26,6 +28,8 @@ const TEST_RUNNER = new RegExp("^(?:" + [
   String.raw`go\s+test`, String.raw`cargo\s+test`, String.raw`(?:bundle\s+exec\s+)?rspec`,
   String.raw`mvn\s+(?:-\S+\s+)*test`, String.raw`(?:\./)?gradlew?\s+test`, String.raw`dotnet\s+test`, String.raw`make\s+(?:test|check)`,
 ].join("|") + String.raw`)(?=\s|$)`)
+// An option that names no outcome: "Continue (Recommended)", "Pause", "Keep going", "Stop here".
+const NO_OUTCOME = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go on|yes|ok|okay|pause|stop|wait|hold|cancel|no|not now)(?:\s+(?:now|here|for now|as planned|anyway))?[.!]?$/i
 const WRAPPER = /^(?:(?:\w+=\S*|timeout(?:\s+-\S+)*\s+\d+[smh]?|sudo|exec|time|nice(?:\s+-n\s*-?\d+)?|env(?:\s+\w+=\S*)*)\s+)+/
 
 const children = (globalThis[STATE] ??= new Map()) // parent sessionID -> Map(child sessionID -> record)
@@ -61,6 +65,20 @@ export function unboundedTest(command) {
   const inner = text.replace(/^\s*timeout\s+(?:-\S+\s+)*\d+[smh]?\s+/, "").trim()
   const wrapped = /[;&|<>]|\bcd\s/.test(inner) ? `sh -c '${inner.replace(/'/g, "'\\''")}'` : inner
   return "run test suites through the hang-safe runner: `~/.config/opencode/scripts/opencode-bounded " + wrapped + "`."
+}
+
+/** The refusal for a question that only asks whether to go on (every option names no outcome), or null. */
+export function continueOnly(input) {
+  const questions = Array.isArray(input?.questions) ? input.questions : []
+  const idle = questions.find((q) => {
+    const labels = (Array.isArray(q?.options) ? q.options : []).map((o) => String(o?.label ?? "").replace(/\(recommended\)/i, "").trim())
+    return labels.length > 0 && labels.every((label) => NO_OUTCOME.test(label))
+  })
+  if (!idle) return null
+  return `"${String(idle.question ?? idle.header ?? "").slice(0, 80)}" only asks whether to continue; its options name no ` +
+    "outcome. If this is a progress update, report it as plain text and keep working without waiting. If the user " +
+    "must decide something (an authorization, a destructive step, a choice between results), ask again with options " +
+    "that name each outcome."
 }
 
 /** The worktree an Implementer prompt is assigned to: `task:ID` or `integration:ID`. */
@@ -173,6 +191,7 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
       let refusal = null
       try {
         if (call.tool === "shell" && call.agent === "implementer") refusal = unboundedTest(call.input?.command)
+        else if (call.tool === "question" && call.agent === "orchestrator") refusal = continueOnly(call.input)
         else if (call.tool === "subagent" && call.agent === "orchestrator") {
           refusal = await decide({ ...call.input, messageID: call.messageID }, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
         }
@@ -181,7 +200,8 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
       }
       if (!refusal) return
       log({ parent: call.sessionID, agent: call.input?.agent ?? call.agent, tool: call.tool, refusal })
-      throw new Error(`subagent-guard refused this ${call.tool === "shell" ? "command" : "launch"}: ${refusal}`)
+      const what = { shell: "command", question: "question" }[call.tool] ?? "launch"
+      throw new Error(`subagent-guard refused this ${what}: ${refusal}`)
     },
     async after(call) {
       if (call.tool !== "subagent" || call.agent !== "orchestrator") return
