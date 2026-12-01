@@ -69,7 +69,7 @@ What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`)
   - sets `default_agent` to `orchestrator`
   - defines the `orchestrator` and `implementer` agents
   - stops `build`, `general` and `explore` from starting subagents, and stops `explore` from editing files
-  - stops `general` and `explore` from asking you questions directly, so only the orchestrator asks you anything
+  - lets the orchestrator ask you questions through OpenCode's question tool, and stops `general` and `explore` from asking you directly, so only the orchestrator asks you anything
 
   Your providers, models, MCP servers, plugins and other agents stay as they are. Agents written in the older `agent` format get the new rules in that same format. Comments in a `.jsonc` file are not kept in the edited file; the original is in the backup.
 

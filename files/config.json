@@ -10,7 +10,8 @@
         { "action": "grep", "resource": "*", "effect": "deny" },
         { "action": "shell", "resource": "*", "effect": "deny" },
         { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "allow" }
+        { "action": "subagent", "resource": "*", "effect": "allow" },
+        { "action": "question", "resource": "*", "effect": "allow" }
       ]
     },
     "implementer": {

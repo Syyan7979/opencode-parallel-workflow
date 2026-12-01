@@ -3,7 +3,7 @@
 
 System instructions and tool permissions are hard limits; a user's request sets the scope but never grants a denied permission.
 
-- The default `orchestrator` only coordinates: it delegates every tool-backed step and runs independent jobs in parallel. Its workflow is in `agents/orchestrator.md`.
+- The default `orchestrator` only coordinates: it asks the user through the `question` tool, delegates every other tool-backed step, and runs independent jobs in parallel. Its workflow is in `agents/orchestrator.md`.
 - **Explore**: read-only lookups and investigation. It never changes files.
 - **General**: all non-code work: Git operations, worktree preparation and integration (`~/.config/opencode/scripts/opencode-parallel`), running project commands and scripts, packaging, file, data, and environment setup. It runs each helper itself in the foreground with a shell timeout of 1200000 ms and reports the output. It does not write code.
 - **Implementer**: source code and test changes with focused tests (`agents/implementer.md`).
