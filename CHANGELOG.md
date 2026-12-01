@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.8 (2026-12-02)
+
+- Fixed: the orchestrator asked whether to continue. Told in 1.1.6 to ask every question with the question tool, it turned progress updates into "Continue (Recommended) / Pause" questions, 13 times in one run, and each one stalled the run until you clicked. Questions are now limited to decisions the orchestrator cannot make (a missing authorization, a destructive step, the uncommitted-changes and stash choices, a requirement that changes what gets built), and every option names an outcome.
+- `subagent-guard` refuses an orchestrator question whose options all name no outcome (Continue, Pause, Keep going, Yes, ...). The refusal tells it to report progress as text and keep working, or to ask a real decision with named outcomes. Replayed over 74 recorded questions, it refuses only those 13 and two single-option "Yes" questions.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.7 (2026-12-01)
 
 - Fixed: moving code out of a file looked like deleting it. The rewrite guard in `opencode-parallel integrate` counted only deleted lines, so extracting two modules into shared files (leaving re-export shims) looked like losing nearly all of both files. In the run that surfaced it, the orchestrator then had a fixer restore both files, which put back the code the request said to remove, and the integration ran four times before it applied. A removed line that the same change adds to another file now counts as moved; lines with no word character (`}`, `);`) never do. The guard's message and the orchestrator now allow `--allow-rewrite` when the request asks to replace a file or to move, extract or remove its content, and never restore code the request asked to remove.
