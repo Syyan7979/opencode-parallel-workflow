@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.6 (2026-12-01)
+
+- Fixed: the orchestrator could not use OpenCode's question tool. Its permissions denied every tool except starting subagents, so it asked about uncommitted changes (commit, stash, or continue without them) and about restoring a stash as plain text ending in WAITING FOR USER, which was easy to miss. The installer now allows it the question tool, and it asks every question through it, with the facts in the question and the recommended option first.
+- `opencode run` cancels a question and tells the model to assume an answer. The orchestrator never assumes one for your uncommitted changes or a missing authorization: it says what it needs and ends with WAITING FOR USER, as before.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.5 (2026-11-29)
 
 - Fixed: every subagent ran the project's per-session routine. Each Explore, General and Implementer is its own OpenCode session, so a project rule like "every session reads the roadmap and worklog first" ran in all of them. In the run that surfaced it, that pulled about 320k tokens of roadmap and worklog text into subagents that never needed it and pushed the long tasks into compaction, after which they re-read their files. Subagents now skip a project's session routines (a start-of-session briefing, reading status or history docs, progress reports) and still follow its coding, testing and Git rules. Projects without such routines are unaffected.
