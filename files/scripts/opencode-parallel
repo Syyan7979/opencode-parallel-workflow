@@ -32,7 +32,9 @@ integrate:
 3. Every --verify command runs there under opencode-bounded's hang limits. A pass is remembered for
    that exact tree and command list, so an unchanged rerun does not test again. The integration also
    fails when it deletes most of a file that already existed (at least half of 10+ lines, for example a
-   README rewritten instead of extended), unless that path is passed with --allow-rewrite.
+   README rewritten instead of extended), unless that path is passed with --allow-rewrite. A removed
+   line that the same change adds to another file counts as moved, not deleted, so extracting code
+   into a new module passes.
 4. --apply (only after a pass) fast-forwards the checkout. Git itself refuses to overwrite
    uncommitted or untracked files there. If the checkout moved on, the integration branch is rebased
    onto it and verified again first; a rebase stopped by a conflict continues on the rerun once the
@@ -51,12 +53,14 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TASK_ID = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
 PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
 STASH_LABEL = "opencode-parallel: uncommitted changes set aside for a parallel run"
+MEANINGFUL = re.compile(r"\w")  # a moved line must carry a word, not just `}` or `);`
 
 
 class Stop(Exception):
@@ -390,12 +394,34 @@ def apply(project, path, branch, commands, report):
     report.append(f"applied: checkout fast-forwarded {head[:12]}..{target[:12]} ({count} commits; {stat})")
 
 
+def changed_lines(path, base):
+    """Per file, the removed and the added lines (whitespace stripped) between base and HEAD."""
+    removed, added = {}, {}
+    old = new = None
+    header = False
+    for line in git(path, "diff", "--no-renames", "--unified=0", "--no-color", base, "HEAD").stdout.splitlines():
+        if line.startswith("diff --git "):
+            header, old, new = True, None, None
+        elif header and line.startswith("--- "):
+            old = line[6:] if line.startswith("--- a/") else None
+        elif header and line.startswith("+++ "):
+            new = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            header = False
+        elif not header and line[:1] in ("-", "+"):
+            name = new or old  # an unusual (quoted) name matches no file: its lines never count as moved
+            side = removed if line[0] == "-" else added
+            side.setdefault(name, Counter())[line[1:].strip()] += 1
+    return removed, added
+
+
 def rewrites(project, path, allowed):
-    """Existing files the integration mostly deletes: a task that regenerated a file instead of editing it."""
+    """Existing files the integration mostly deletes: a task that regenerated a file instead of editing it.
+    A removed line that the same change adds to another file moved there and is not counted as lost."""
     base = git(project, "merge-base", "HEAD", rev(path, "HEAD")).stdout.strip()
-    lost = []
+    held = []
     for line in git(path, "diff", "--numstat", "--no-renames", base, "HEAD").stdout.splitlines():
-        added, deleted, name = line.split("\t", 2)
+        _, deleted, name = line.split("\t", 2)
         if deleted == "-" or name in allowed:
             continue  # binary, or the request asked for a replacement
         before = git(project, "show", f"{base}:{name}", check=False)
@@ -403,7 +429,19 @@ def rewrites(project, path, allowed):
             continue  # a new file
         lines = len(before.stdout.splitlines())
         if lines >= 10 and int(deleted) * 2 >= lines:
-            lost.append(f"{name} (lost {deleted} of its {lines} lines)")
+            held.append((name, int(deleted), lines))
+    if not held:
+        return []
+    removed, added = changed_lines(path, base)
+    everywhere = Counter()
+    for counts in added.values():
+        everywhere.update(counts)
+    lost = []
+    for name, deleted, lines in held:
+        elsewhere = everywhere - added.get(name, Counter())
+        moved = sum(min(n, elsewhere[text]) for text, n in removed.get(name, Counter()).items() if MEANINGFUL.search(text))
+        if (deleted - moved) * 2 >= lines:
+            lost.append(f"{name} (lost {deleted - moved} of its {lines} lines)")
     return lost
 
 
@@ -423,9 +461,10 @@ def run(args):
         pick(project, path, branches, report)
         lost = rewrites(project, path, set(args.allow_rewrite))
         if lost:
-            raise Stop(1, "existing content deleted: " + ", ".join(lost) + ". Restore that content in the integration "
-                          f"worktree {path} (keep it and add the new parts), commit, and rerun; pass --allow-rewrite PATH "
-                          "only when the request asked to replace that file.")
+            raise Stop(1, "existing content deleted: " + ", ".join(lost) + ". If the request asked for this (replacing "
+                          "that file, or moving, extracting, or removing its content), rerun with --allow-rewrite PATH; "
+                          "never restore code the request asked to remove. Otherwise restore that content in the "
+                          f"integration worktree {path} (keep it and add the new parts), commit, and rerun.")
         if args.verify:
             verify(path, args.verify, report)
         if args.apply:

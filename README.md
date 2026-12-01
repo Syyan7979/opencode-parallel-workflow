@@ -27,7 +27,7 @@ Safety rules:
 
 - Nothing is ever pushed, reset, cleaned or force-updated. Your changes are stashed only if you choose that.
 - Git refuses to overwrite your uncommitted or untracked files in the checkout.
-- Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended).
+- Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended). Lines the same change moves to another file do not count as deleted.
 - Each integration is named after its tasks, and one left by an earlier run is never reused, so its old history is never replayed into your checkout.
 - Implementers cannot push, merge, reset, clean or create worktrees.
 - Every test command goes through `opencode-bounded`. It stops a command after 2 minutes without output or 10 minutes in total, and kills everything that command started, so a hanging test cannot stall the run.
