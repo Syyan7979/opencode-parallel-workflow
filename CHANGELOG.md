@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.7 (2026-12-01)
+
+- Fixed: moving code out of a file looked like deleting it. The rewrite guard in `opencode-parallel integrate` counted only deleted lines, so extracting two modules into shared files (leaving re-export shims) looked like losing nearly all of both files. In the run that surfaced it, the orchestrator then had a fixer restore both files, which put back the code the request said to remove, and the integration ran four times before it applied. A removed line that the same change adds to another file now counts as moved; lines with no word character (`}`, `);`) never do. The guard's message and the orchestrator now allow `--allow-rewrite` when the request asks to replace a file or to move, extract or remove its content, and never restore code the request asked to remove.
+- Fixed: verify commands the orchestrator wrote itself failed for reasons unrelated to the change. The system `python3` lacked a package the project installs in its dev container, and a temporary virtualenv put first on `PATH` for the whole command hid a package from another test suite. Each check is now copied exactly as the project documents it, including its container or environment; an undocumented one is looked up first; a setting one check needs stays inside that `--verify`; and a missing tool is installed the documented way, with a temporary environment only when the project has none.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.6 (2026-12-01)
 
 - Fixed: the orchestrator could not use OpenCode's question tool. Its permissions denied every tool except starting subagents, so it asked about uncommitted changes (commit, stash, or continue without them) and about restoring a stash as plain text ending in WAITING FOR USER, which was easy to miss. The installer now allows it the question tool, and it asks every question through it, with the facts in the question and the recommended option first.
