@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.9 (2026-12-02)
+
+Most of this release is speed. In three measured runs, a single agent was running alone for 76% of the active time, and 17 of 21 integrations failed their first run.
+
+- Faster: failures are caught inside each task. Implementer prompts now carry the combined checks, which each task runs before it commits, and an Explore checks each task against its requirements as soon as it reports. Before, most integrations failed their first run on full-suite tests no task had run, and a fresh fixer had to rebuild context at the end of every round. The combined check still runs at integration.
+- Fixed: fresh worktrees had no `node_modules`, so JavaScript tests failed ("react not found") until General linked packages by hand, three times in one run. `opencode-parallel prepare` and `integrate` now link the checkout's installed `node_modules` into every task and integration worktree: a real directory with one link per package, its own `.cache`, and workspace packages linked to the worktree's own copies. Nothing is installed and the checkout is not changed.
+- Implementers finish the whole assignment; its size is never a blocker.
+- Renders, exports and review packages start after the final spec check's fixes, independent ones together and the package once, last. Before, they ran one after another ahead of the final check, and one run exported the same package twice.
+- Smaller subagent context: subagents compacted 30 times in 15 sessions, mostly after oversized search results (one grep returned 433k characters) and whole worklog reads. `subagent-guard` now shortens a subagent's grep or glob result over 30,000 characters, long lines to 300 characters around the match, with a note on how to see the rest. Replayed over 5,183 recorded searches, it touched 425 and removed 35% of all search output. Each Explore answers one narrow question, and the `AGENTS.md` section says to search a status doc for the entry needed instead of reading it whole.
+- `subagent-guard` also refuses "Continue as confirmed / Stop after tests" check-ins that 1.1.8 let through.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.8 (2026-12-02)
 
 - Fixed: the orchestrator asked whether to continue. Told in 1.1.6 to ask every question with the question tool, it turned progress updates into "Continue (Recommended) / Pause" questions, 13 times in one run, and each one stalled the run until you clicked. Questions are now limited to decisions the orchestrator cannot make (a missing authorization, a destructive step, the uncommitted-changes and stash choices, a requirement that changes what gets built), and every option names an outcome.
