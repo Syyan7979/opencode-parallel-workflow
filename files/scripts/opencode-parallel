@@ -14,11 +14,16 @@ it prepares nothing and exits 5, so the user decides before any work starts: com
 or continue with --allow-dirty (they are not in the worktrees, and the final apply is refused if the
 change touches them).
 
-Dependencies: git leaves the checkout's installed `node_modules` directories (ignored files) out of a new
-worktree, so its tests cannot import them. Every task and integration worktree gets each one as a real
-directory with one link per installed package and its own empty `.cache`, so a tool's cache stays in
-the worktree; a package that links into the project (a workspace package) links into the worktree.
-Nothing is installed and the checkout is never changed.
+Dependencies: git leaves the checkout's installed dependencies (ignored files) out of a new worktree,
+so its tests cannot import them. Every task and integration worktree gets each `node_modules` directory
+as a real directory with one link per installed package and its own empty `.cache`, so a tool's cache
+stays in the worktree; a package that links into the project (a workspace package) links into the
+worktree. Each Python virtualenv (an ignored directory with a `pyvenv.cfg`, such as `.venv`) is
+recreated as real directories with one link per file. Its small files that name the checkout
+(pyvenv.cfg, scripts in bin, .pth files and editable-install finders, direct_url.json) become copies
+that name the worktree, so the worktree's python imports and runs the worktree's code, and installing
+or removing a package there changes only the worktree. Nothing is installed and the checkout is never
+changed.
 
 stash: sets the checkout's uncommitted changes to tracked files aside (`git stash push`, untracked
 files stay). unstash: restores the newest stash made by `stash`, staged changes included, and drops
@@ -129,10 +134,20 @@ def names(files):
 
 
 def dependency_dirs(project):
-    """The checkout's installed node_modules directories, which git ignores and so leaves out of a worktree."""
+    """The checkout's installed node_modules directories and Python virtualenvs, which git ignores and
+    so leaves out of a worktree."""
     listed = git(project, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", check=False).stdout
     dirs = (entry.rstrip("/") for entry in listed.split("\0"))
-    return [entry for entry in dirs if entry.split("/")[-1] == "node_modules" and (project / entry).is_dir()]
+    return [entry for entry in dirs if entry and (project / entry).is_dir()
+            and (entry.split("/")[-1] == "node_modules" or (project / entry / "pyvenv.cfg").is_file())]
+
+
+def copy_link(entry, dest, project, worktree):
+    """Recreate a symbolic link; one that points into the project points into the worktree instead."""
+    link = Path(os.readlink(entry))
+    if link.is_absolute() and link.is_relative_to(project):
+        link = worktree / link.relative_to(project)
+    dest.symlink_to(link)  # a relative link (workspace package) resolves inside the worktree too
 
 
 def link_entries(source, target, project, worktree):
@@ -141,10 +156,7 @@ def link_entries(source, target, project, worktree):
     for entry in sorted(source.iterdir()):
         dest = target / entry.name
         if entry.is_symlink():
-            link = Path(os.readlink(entry))
-            if link.is_absolute() and link.is_relative_to(project):
-                link = worktree / link.relative_to(project)
-            dest.symlink_to(link)  # a relative link (workspace package) resolves inside the worktree too
+            copy_link(entry, dest, project, worktree)
         elif entry.name == ".cache":
             dest.mkdir()
         elif entry.name.startswith("@") and entry.is_dir():
@@ -153,15 +165,52 @@ def link_entries(source, target, project, worktree):
             dest.symlink_to(entry)
 
 
+def link_venv(source, target, project, worktree):
+    """Recreate one Python virtualenv as real directories with a link per file. Its top-level files
+    (pyvenv.cfg, its .gitignore, which git will not read through a link) are copied, and each small
+    file that names the checkout in bin, directly in site-packages (.pth files, editable-install
+    finders), or a direct_url.json is copied naming the worktree, so the worktree's code is imported."""
+    paths = sorted({str(project), str(project.resolve())}, key=len, reverse=True)
+    checkout = re.compile(b"(?:" + b"|".join(re.escape(path.encode()) for path in paths) + rb")(?=[/\"'\s:;,)\]]|$)")
+    named = str(worktree).encode()
+
+    def link_tree(src, dst, top, rewrite):
+        os.mkdir(dst)
+        with os.scandir(src) as entries:
+            for entry in entries:
+                dest = os.path.join(dst, entry.name)
+                if entry.is_symlink():
+                    copy_link(Path(entry.path), Path(dest), project, worktree)
+                elif entry.is_dir(follow_symlinks=False):
+                    link_tree(entry.path, dest, False, entry.name == "site-packages" or (top and entry.name == "bin"))
+                elif (top or rewrite or entry.name == "direct_url.json") and entry.stat().st_size <= 65536:
+                    with open(entry.path, "rb") as file:
+                        text = file.read()
+                    if top or checkout.search(text):
+                        with open(dest, "wb") as file:
+                            file.write(checkout.sub(named, text))
+                        shutil.copymode(entry.path, dest)
+                    else:
+                        os.symlink(entry.path, dest)
+                else:
+                    os.symlink(entry.path, dest)
+
+    link_tree(str(source), str(target), True, False)
+
+
 def link_dependencies(project, worktree):
-    """Give a worktree the checkout's installed node_modules; returns the directories linked now."""
+    """Give a worktree the checkout's installed node_modules and virtualenvs; returns the directories
+    linked now."""
     linked = []
     for rel in dependency_dirs(project):
         target = worktree / rel
         if target.exists() or target.is_symlink() or not target.parent.is_dir():
             continue
         try:
-            link_entries(project / rel, target, project, worktree)
+            if (project / rel / "pyvenv.cfg").is_file():
+                link_venv(project / rel, target, project, worktree)
+            else:
+                link_entries(project / rel, target, project, worktree)
             linked.append(rel)
         except OSError:
             shutil.rmtree(target, ignore_errors=True)  # removes the links only, never what they point to
