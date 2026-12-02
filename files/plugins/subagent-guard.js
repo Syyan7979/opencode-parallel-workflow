@@ -5,7 +5,7 @@
 //   - an empty launch, or an identical one that is already running,
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
-//   - an Implementer running a test suite outside opencode-bounded,
+//   - an Implementer or Scribe running a test suite outside opencode-bounded,
 //   - an Orchestrator question whose only options are to continue or pause (or go on versus stop): it asks
 //     for no decision and stalls the run until the user clicks.
 // It also shortens a subagent's oversized grep or glob result (OpenCode caps read and shell output, not
@@ -253,7 +253,7 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
     async before(call) {
       let refusal = null
       try {
-        if (call.tool === "shell" && call.agent === "implementer") refusal = unboundedTest(call.input?.command)
+        if (call.tool === "shell" && (call.agent === "implementer" || call.agent === "scribe")) refusal = unboundedTest(call.input?.command)
         else if (call.tool === "question" && call.agent === "orchestrator") refusal = continueOnly(call.input)
         else if (call.tool === "subagent" && call.agent === "orchestrator") {
           refusal = await decide({ ...call.input, messageID: call.messageID }, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)

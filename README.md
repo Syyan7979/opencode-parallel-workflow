@@ -6,13 +6,14 @@ The installer backs up your whole global OpenCode config first, and the uninstal
 
 ## How it works
 
-The default agent becomes `orchestrator`. It never touches files itself; it hands every step to one of three subagents:
+The default agent becomes `orchestrator`. It never touches files itself; it hands every step to one of four subagents:
 
 | Agent | Does |
 | --- | --- |
 | **Explore** | Read-only lookups and investigation |
 | **General** | Git, worktrees, integration, running commands and scripts |
 | **Implementer** | Source and test changes, with focused tests |
+| **Scribe** | Worklog, changelog and status entries, review pages and handoffs, from facts it is given; never code |
 
 A small change goes to a single Implementer in your checkout. For a larger change with independent parts:
 
@@ -21,7 +22,7 @@ A small change goes to a single Implementer in your checkout. For a larger chang
 3. **Implement.** All Implementers run in parallel. Each one works only in its own worktree, runs its focused tests and the combined checks, and commits. An Explore checks each finished task against its requirements as soon as it reports.
 4. **Integrate.** `opencode-parallel integrate` cherry-picks every task's commits into an integration worktree and runs the combined test commands there. Only if they pass does it fast-forward your checkout.
 5. **Fix.** A failing test, a conflict or a missed requirement goes to one Implementer in the integration worktree, then integration runs again.
-6. **Record and restore.** If your project keeps a worklog or changelog, one Implementer records the applied commits there after the apply. Parallel tasks never append to it, so they cannot conflict on it. If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
+6. **Record and restore.** A Scribe drafts your project's records (worklog, changelog or status entries, review packages) while the tasks run, and after the apply fills in the commit SHAs and test results. Parallel tasks never append to those files, so they cannot conflict on them. If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
 
 Safety rules:
 
@@ -29,7 +30,7 @@ Safety rules:
 - Git refuses to overwrite your uncommitted or untracked files in the checkout.
 - Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended). Lines the same change moves to another file do not count as deleted.
 - Each integration is named after its tasks, and one left by an earlier run is never reused, so its old history is never replayed into your checkout.
-- Implementers cannot push, merge, reset, clean or create worktrees.
+- Implementers and the Scribe cannot push, merge, reset, clean or create worktrees. The Scribe edits only `.md`, `.html` and `.txt` files.
 - Every test command goes through `opencode-bounded`. It stops a command after 2 minutes without output or 10 minutes in total, and kills everything that command started, so a hanging test cannot stall the run.
 
 The `subagent-guard` plugin refuses orchestrator calls that would waste a round trip:
@@ -66,11 +67,11 @@ The installer shows what it will change and asks before it changes anything. Pas
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
-- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
   - sets `default_agent` to `orchestrator`
-  - defines the `orchestrator` and `implementer` agents
+  - defines the `orchestrator`, `implementer` and `scribe` agents
   - stops `build`, `general` and `explore` from starting subagents, and stops `explore` from editing files
   - lets the orchestrator ask you questions through OpenCode's question tool, and stops `general` and `explore` from asking you directly, so only the orchestrator asks you anything
 

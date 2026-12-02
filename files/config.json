@@ -19,6 +19,14 @@
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" }
       ]
+    },
+    "scribe": {
+      "mode": "subagent",
+      "permissions": [
+        { "action": "external_directory", "resource": "*", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" }
+      ]
     }
   },
   "add_rules": {
