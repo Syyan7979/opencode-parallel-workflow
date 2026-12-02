@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 (2026-12-03)
+
+- Fixed: a test that computes for a long time without printing was stopped as hung. `opencode-bounded` stopped any command that printed nothing for 2 minutes, so a suite whose tests each compute for close to a minute in silence failed integration twice, and a fixer spent 9 minutes looking for a defect that did not exist. It now stops a command for silence only when its processes also use no CPU. A silent command using at least a fifth of a CPU is still working, so its idle limit starts again and only the 10-minute total stops it. A stop for the total limit now says so instead of calling the command hung.
+- Fixed: a `--verify` command that runs `opencode-bounded` itself with its own limits (for example `--idle 360`) still got `integrate`'s 2-minute idle limit around it, so the longer limit had no effect. Such a command now keeps the limits it sets, and `integrate` applies only its 15-minute total.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.2.0 (2026-12-02)
 
 - New: a Scribe agent (`agents/scribe.md`) writes the project's records and review packages: worklog, roadmap and status entries, `REVIEW.md`, review pages and handoffs, with the project's own tools and from facts the orchestrator gives it. It is launched with the Implementers and drafts outside the checkout while they work. After the last apply it is continued to fill in commit SHAs, test results and evidence paths, write the records, and build any review package once, last. It replaces the Implementer that recorded the applied commits after the apply.
