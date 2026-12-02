@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2 (2026-12-03)
+
+- New: task and integration worktrees get the checkout's Python virtualenv (any ignored directory with a `pyvenv.cfg`, such as `.venv`), as they already get `node_modules`, so a Python project's tests can import their dependencies in a worktree.
+- The virtualenv is not linked as-is: editable installs, script shebangs and `direct_url.json` name the checkout's absolute path, so the worktree would run the checkout's code instead of its own. It is recreated as real directories with one link per file, so an installer that removes a package in the worktree (`uv run` syncs on its own) deletes only the worktree's links, never the checkout's files. Its top-level files are copied, because git does not read a `.gitignore` through a link. Small files that name the checkout (scripts in `bin`, `.pth` files and editable-install finders, `direct_url.json`) become copies that name the worktree.
+- Checked with a real `uv` editable install: the worktree imports its own code, and `uv run` in the worktree reinstalled the project there while the checkout's virtualenv stayed unchanged. A 60,000-file virtualenv links in about 2 seconds.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.2.1 (2026-12-03)
 
 - Fixed: a test that computes for a long time without printing was stopped as hung. `opencode-bounded` stopped any command that printed nothing for 2 minutes, so a suite whose tests each compute for close to a minute in silence failed integration twice, and a fixer spent 9 minutes looking for a defect that did not exist. It now stops a command for silence only when its processes also use no CPU. A silent command using at least a fifth of a CPU is still working, so its idle limit starts again and only the 10-minute total stops it. A stop for the total limit now says so instead of calling the command hung.
