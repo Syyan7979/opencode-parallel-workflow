@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 (2026-12-02)
+
+- New: a Scribe agent (`agents/scribe.md`) writes the project's records and review packages: worklog, roadmap and status entries, `REVIEW.md`, review pages and handoffs, with the project's own tools and from facts the orchestrator gives it. It is launched with the Implementers and drafts outside the checkout while they work. After the last apply it is continued to fill in commit SHAs, test results and evidence paths, write the records, and build any review package once, last. It replaces the Implementer that recorded the applied commits after the apply.
+- Why: General jobs that rendered, exported and packaged handoffs were the only thing running for 20% of the active time, and across 105 such jobs the model spent 548 minutes working out the steps against 70 minutes running commands. The records and handoff waited for everything else, and each time General worked out the project's handoff rules from scratch.
+- The Scribe never changes code. It edits only `.md`, `.html` and `.txt` files; Git push, merge, rebase, reset, clean, stash and worktree commands and the integration helper are denied; it cannot start subagents or ask you anything; and `subagent-guard` sends its test runs through `opencode-bounded`. Like the other subagents, it skips a project's session routines.
+- The installer adds `agents/scribe.md` and defines the `scribe` agent in your config.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.1.9 (2026-12-02)
 
 Most of this release is speed. In three measured runs, a single agent was running alone for 76% of the active time, and 17 of 21 integrations failed their first run.
