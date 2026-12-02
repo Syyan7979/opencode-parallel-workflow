@@ -14,6 +14,7 @@ System instructions and tool permissions are hard limits; a user's request sets 
 
 - Never push, deploy, publish, force-update, reset, clean, stash, or discard changes unless the user explicitly asks for that exact action. Preserve untracked files, other worktrees, and branches you did not create.
 - Do only what the assignment needs, and do not overwrite or reformat unrelated or pre-existing work.
+- Keep tool output small: search narrow paths and patterns, read long files in line ranges, and search a status or history doc (worklog, roadmap, changelog) for the entry you need instead of reading it whole.
 - Run test suites through `~/.config/opencode/scripts/opencode-bounded COMMAND` so a hang stops in minutes instead of stalling the run.
 - Never claim a check passed unless it ran and passed; report what was not verified.
 <!-- opencode-parallel-workflow:end -->

@@ -17,8 +17,8 @@ The default agent becomes `orchestrator`. It never touches files itself; it hand
 A small change goes to a single Implementer in your checkout. For a larger change with independent parts:
 
 1. **Split.** The orchestrator first writes the shared contract (signatures, record fields, enums, ranges), then splits the work by feature into tasks of similar size that own distinct files. The contract goes into every prompt that implements or uses it, so the tasks run at the same time, including data, fixtures and docs written against it.
-2. **Prepare.** `opencode-parallel prepare` creates one branch and worktree per task, outside your project (`../.opencode-worktrees/`). If your checkout has uncommitted changes, it prepares nothing. The orchestrator then asks you, before any work starts, whether to commit them, stash them until the run is done, or continue without them.
-3. **Implement.** All Implementers run in parallel. Each one works only in its own worktree, runs its tests and commits.
+2. **Prepare.** `opencode-parallel prepare` creates one branch and worktree per task, outside your project (`../.opencode-worktrees/`). Each worktree gets your checkout's installed `node_modules` as links, so tests run without installing anything. If your checkout has uncommitted changes, it prepares nothing. The orchestrator then asks you, before any work starts, whether to commit them, stash them until the run is done, or continue without them.
+3. **Implement.** All Implementers run in parallel. Each one works only in its own worktree, runs its focused tests and the combined checks, and commits. An Explore checks each finished task against its requirements as soon as it reports.
 4. **Integrate.** `opencode-parallel integrate` cherry-picks every task's commits into an integration worktree and runs the combined test commands there. Only if they pass does it fast-forward your checkout.
 5. **Fix.** A failing test, a conflict or a missed requirement goes to one Implementer in the integration worktree, then integration runs again.
 6. **Record and restore.** If your project keeps a worklog or changelog, one Implementer records the applied commits there after the apply. Parallel tasks never append to it, so they cannot conflict on it. If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
@@ -40,6 +40,8 @@ The `subagent-guard` plugin refuses orchestrator calls that would waste a round 
 - integrating while a task is still being written
 - an Implementer running tests outside `opencode-bounded`
 - a question to you whose options name no outcome (Continue, Pause, Yes): questions are only for decisions the orchestrator cannot make
+
+It also shortens a subagent's search result over 30,000 characters and says how to see the rest, so one broad search cannot fill a subagent's context.
 
 No agent pins a model. Every agent uses the model you pick in OpenCode.
 

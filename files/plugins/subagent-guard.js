@@ -6,8 +6,10 @@
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
 //   - an Implementer running a test suite outside opencode-bounded,
-//   - an Orchestrator question whose only options are to continue or pause: it asks for no decision and
-//     stalls the run until the user clicks.
+//   - an Orchestrator question whose only options are to continue or pause (or go on versus stop): it asks
+//     for no decision and stalls the run until the user clicks.
+// It also shortens a subagent's oversized grep or glob result (OpenCode caps read and shell output, not
+// these), so one search cannot fill the context and force a compaction.
 // Every internal failure fails open. Refusals are logged to $XDG_STATE_HOME/opencode/subagent-guard.jsonl.
 import { createHash } from "node:crypto"
 import fs from "node:fs"
@@ -30,6 +32,13 @@ const TEST_RUNNER = new RegExp("^(?:" + [
 ].join("|") + String.raw`)(?=\s|$)`)
 // An option that names no outcome: "Continue (Recommended)", "Pause", "Keep going", "Stop here".
 const NO_OUTCOME = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go on|yes|ok|okay|pause|stop|wait|hold|cancel|no|not now)(?:\s+(?:now|here|for now|as planned|anyway))?[.!]?$/i
+// A check-in dressed as a choice: options that only go on or stop ("Continue as confirmed" / "Stop after tests").
+const GO_ON = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go on)\b/i
+const HALT = /^(?:stop|pause|wait|hold|halt)\b/i
+// Subagent search results above these sizes are shortened; the note says how to see the rest.
+const SUBAGENTS = new Set(["explore", "general", "implementer", "scribe"])
+const MAX_LINE = 300
+const MAX_OUTPUT = 30000
 const WRAPPER = /^(?:(?:\w+=\S*|timeout(?:\s+-\S+)*\s+\d+[smh]?|sudo|exec|time|nice(?:\s+-n\s*-?\d+)?|env(?:\s+\w+=\S*)*)\s+)+/
 
 const children = (globalThis[STATE] ??= new Map()) // parent sessionID -> Map(child sessionID -> record)
@@ -72,13 +81,67 @@ export function continueOnly(input) {
   const questions = Array.isArray(input?.questions) ? input.questions : []
   const idle = questions.find((q) => {
     const labels = (Array.isArray(q?.options) ? q.options : []).map((o) => String(o?.label ?? "").replace(/\(recommended\)/i, "").trim())
-    return labels.length > 0 && labels.every((label) => NO_OUTCOME.test(label))
+    if (!labels.length) return false
+    if (labels.every((label) => NO_OUTCOME.test(label))) return true
+    const go = labels.filter((label) => GO_ON.test(label)), halt = labels.filter((label) => HALT.test(label))
+    return go.length > 0 && halt.length > 0 && go.length + halt.length === labels.length
   })
   if (!idle) return null
   return `"${String(idle.question ?? idle.header ?? "").slice(0, 80)}" only asks whether to continue; its options name no ` +
     "outcome. If this is a progress update, report it as plain text and keep working without waiting. If the user " +
     "must decide something (an authorization, a destructive step, a choice between results), ask again with options " +
     "that name each outcome."
+}
+
+/** One long matching line cut to MAX_LINE characters around its match (the line's start when none is found). */
+function shortenLine(line, matcher) {
+  if (line.length <= MAX_LINE) return line
+  const prefix = line.match(/^\s*Line \d+: /)?.[0] ?? ""
+  const rest = line.slice(prefix.length)
+  const at = matcher ? rest.search(matcher) : -1
+  const start = at > MAX_LINE / 3 ? at - Math.floor(MAX_LINE / 3) : 0
+  return `${prefix}${start ? "…" : ""}${rest.slice(start, start + MAX_LINE)}…`
+}
+
+/** A grep or glob result over MAX_OUTPUT characters, shortened to fit a subagent's context; null when it fits. */
+export function trimSearch(tool, text, { pattern, caseSensitive } = {}) {
+  const source = String(text ?? "")
+  if (source.length <= MAX_OUTPUT) return null
+  let matcher = null
+  try { matcher = pattern ? new RegExp(pattern, caseSensitive === false ? "i" : "") : null } catch { /* not a JS regex */ }
+  let shortened = 0
+  const lines = source.split("\n").map((line) => {
+    if (tool !== "grep" || line.length <= MAX_LINE) return line
+    shortened++
+    return shortenLine(line, matcher)
+  })
+  const kept = []
+  let size = 0
+  for (const line of lines) {
+    if (size + line.length + 1 > MAX_OUTPUT) break
+    kept.push(line)
+    size += line.length + 1
+  }
+  const cut = lines.length - kept.length
+  const notes = []
+  if (shortened) notes.push(`${shortened} long matching line${shortened === 1 ? " was" : "s were"} shortened to ${MAX_LINE} characters around the match; read the file at that line for the rest`)
+  if (cut) notes.push(`the last ${cut} of ${lines.length} lines were left out; narrow the path or pattern`)
+  return `${kept.join("\n")}\n\n[subagent-guard: this ${tool} result had ${source.length} characters; ${notes.join("; ")}.]`
+}
+
+/** Shorten an oversized grep or glob result in place (the after-hook's result is what the model reads). */
+function trimResult(call) {
+  const content = call.result?.content
+  const parts = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : null
+  if (!parts) return
+  let changed = false
+  const next = parts.map((part) => {
+    const text = part?.type === "text" ? trimSearch(call.tool, part.text, call.input ?? {}) : null
+    if (text === null) return part
+    changed = true
+    return { ...part, text }
+  })
+  if (changed) call.result = { ...call.result, content: next }
 }
 
 /** The worktree an Implementer prompt is assigned to: `task:ID` or `integration:ID`. */
@@ -204,6 +267,10 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
       throw new Error(`subagent-guard refused this ${what}: ${refusal}`)
     },
     async after(call) {
+      if ((call.tool === "grep" || call.tool === "glob") && call.status === "completed" && SUBAGENTS.has(normalize(call.agent))) {
+        try { trimResult(call) } catch { /* fail open */ }
+        return
+      }
       if (call.tool !== "subagent" || call.agent !== "orchestrator") return
       try { record(call) } catch { /* fail open */ }
     },

@@ -14,6 +14,12 @@ it prepares nothing and exits 5, so the user decides before any work starts: com
 or continue with --allow-dirty (they are not in the worktrees, and the final apply is refused if the
 change touches them).
 
+Dependencies: git leaves the checkout's installed `node_modules` directories (ignored files) out of a new
+worktree, so its tests cannot import them. Every task and integration worktree gets each one as a real
+directory with one link per installed package and its own empty `.cache`, so a tool's cache stays in
+the worktree; a package that links into the project (a workspace package) links into the worktree.
+Nothing is installed and the checkout is never changed.
+
 stash: sets the checkout's uncommitted changes to tracked files aside (`git stash push`, untracked
 files stay). unstash: restores the newest stash made by `stash`, staged changes included, and drops
 it. On a conflict with the applied change it leaves the conflict markers for the user and keeps the
@@ -50,6 +56,7 @@ import importlib.machinery
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -120,6 +127,46 @@ def names(files):
     return ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
 
 
+def dependency_dirs(project):
+    """The checkout's installed node_modules directories, which git ignores and so leaves out of a worktree."""
+    listed = git(project, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", check=False).stdout
+    dirs = (entry.rstrip("/") for entry in listed.split("\0"))
+    return [entry for entry in dirs if entry.split("/")[-1] == "node_modules" and (project / entry).is_dir()]
+
+
+def link_entries(source, target, project, worktree):
+    """Recreate one node_modules directory as a link per package, with a cache of its own."""
+    target.mkdir()
+    for entry in sorted(source.iterdir()):
+        dest = target / entry.name
+        if entry.is_symlink():
+            link = Path(os.readlink(entry))
+            if link.is_absolute() and link.is_relative_to(project):
+                link = worktree / link.relative_to(project)
+            dest.symlink_to(link)  # a relative link (workspace package) resolves inside the worktree too
+        elif entry.name == ".cache":
+            dest.mkdir()
+        elif entry.name.startswith("@") and entry.is_dir():
+            link_entries(entry, dest, project, worktree)
+        else:
+            dest.symlink_to(entry)
+
+
+def link_dependencies(project, worktree):
+    """Give a worktree the checkout's installed node_modules; returns the directories linked now."""
+    linked = []
+    for rel in dependency_dirs(project):
+        target = worktree / rel
+        if target.exists() or target.is_symlink() or not target.parent.is_dir():
+            continue
+        try:
+            link_entries(project / rel, target, project, worktree)
+            linked.append(rel)
+        except OSError:
+            shutil.rmtree(target, ignore_errors=True)  # removes the links only, never what they point to
+    return linked
+
+
 def prepare(args):
     project = toplevel(args.project)
     root = worktree_root(project)
@@ -136,11 +183,12 @@ def prepare(args):
                       f"{project}`), or continue without them (prepare again with --allow-dirty; the final apply "
                       "is refused if the change touches those files).")
     worktrees = registered(project)
-    lines, failed = [], False
+    lines, failed, made = [], False, []
     for task in args.tasks:
         path, branch = root / "tasks" / task, f"opencode/task-{task}"
         if worktrees.get(path.resolve()) == branch:
             lines.append(f"exists {task} {path}")
+            made.append(path)
             continue
         if path.exists() or branch_exists(project, branch):
             lines.append(f"refused {task}: {path if path.exists() else 'branch ' + branch} already exists; "
@@ -154,8 +202,12 @@ def prepare(args):
             failed = True
             continue
         lines.append(f"ready {task} {path}")
+        made.append(path)
+    linked = sorted({rel for path in made for rel in link_dependencies(project, path)})
     print(f"base {base[:12]} ({project})")
     print("\n".join(lines))
+    if linked:
+        print(f"deps linked from the checkout: {names(linked)}")
     if dirty:
         print("note: uncommitted changes in the checkout are not in the worktrees and were left untouched: "
               + names(dirty))
@@ -456,6 +508,9 @@ def run(args):
     run_id = args.run_id or default_run_id(branches)
     path, branch = integration_worktree(project, run_id, branches)
     report.insert(0, f"integration {run_id}: {path}")
+    linked = link_dependencies(project, path)
+    if linked:
+        report.insert(1, f"deps linked from the checkout: {names(linked)}")
     try:
         finish_in_progress(path)
         pick(project, path, branches, report)
