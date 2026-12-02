@@ -4,8 +4,10 @@
     opencode-bounded [--idle SECONDS] [--total SECONDS] [--] COMMAND [ARGS...]
 
 The command runs in its own process group with its output streamed through. It is stopped when
-it prints nothing for --idle seconds or runs longer than --total seconds (default 600, or
-OPENCODE_TOTAL_TIMEOUT). The idle limit adapts: a command that finished before in this repository
+it prints nothing and uses no CPU for --idle seconds, or runs longer than --total seconds (default
+600, or OPENCODE_TOTAL_TIMEOUT). A silent command whose processes still compute (a fifth of a CPU
+or more over the last half of the idle window) is working, not hung: its idle limit starts again,
+and only the total limit stops it. The idle limit adapts: a command that finished before in this repository
 gets ten times its last duration (at least 20 s, at most 120 s); a new command gets 120 s. Pass
 --idle, or set OPENCODE_IDLE_TIMEOUT, to fix it. Before stopping, every process in the
 group is asked for a stack dump (Python via faulthandler on SIGABRT, Go and the JVM on SIGQUIT),
@@ -28,6 +30,12 @@ from pathlib import Path
 
 # Ask runtimes to print every thread's stack when a hung command is stopped.
 STACK_ENV = {"PYTHONFAULTHANDLER": "1", "GOTRACEBACK": "all"}
+# A silent command using at least this share of one CPU is computing, not hung.
+BUSY_CPU = 0.2
+try:
+    CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+except (AttributeError, ValueError, OSError):
+    CLOCK_TICKS = 100
 
 
 def _no_core_dump():
@@ -45,22 +53,36 @@ def _signal_group(pgid, sig):
         pass
 
 
+def group_members(pgid):
+    """(pid, name, CPU seconds including the children it reaped) of every process in the group."""
+    members = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return members
+    for entry in entries:
+        if entry.isdigit():
+            try:
+                stat = Path(f"/proc/{entry}/stat").read_text()
+                fields = stat[stat.rindex(")") + 2:].split()
+                if int(fields[2]) == pgid:
+                    cpu = sum(int(value) for value in fields[11:15]) / CLOCK_TICKS
+                    members.append((int(entry), stat[stat.index("(") + 1:stat.rindex(")")], cpu))
+            except (OSError, ValueError, IndexError):
+                continue
+    return members
+
+
+def group_cpu(pgid):
+    """CPU seconds the group has used so far, or None when it cannot be measured."""
+    members = group_members(pgid)
+    return sum(cpu for _, _, cpu in members) if members else None
+
+
 def dump_stacks(pgid, main):
     """Ask every process of a hung command to print its stacks before it is killed: SIGABRT to
     Python processes (faulthandler), SIGQUIT to the rest (Go and JVM dump all threads on it)."""
-    members = []
-    try:
-        for entry in os.listdir("/proc"):
-            if entry.isdigit():
-                try:
-                    stat = Path(f"/proc/{entry}/stat").read_text()
-                    fields = stat[stat.rindex(")") + 2:].split()
-                    if int(fields[2]) == pgid:
-                        members.append((int(entry), Path(f"/proc/{entry}/comm").read_text().strip()))
-                except (OSError, ValueError, IndexError):
-                    continue
-    except OSError:
-        pass
+    members = [(pid, name) for pid, name, _ in group_members(pgid)]
     if not members:
         members = [(main.pid, Path(main.args[0] if isinstance(main.args, list) else str(main.args)).name)]
     for pid, name in members:
@@ -126,7 +148,10 @@ def run_bounded(argv, cwd=None, env=None, total=600, idle=None, echo=None):
     fd = proc.stdout.fileno()
     os.set_blocking(fd, False)
     chunks, reason = [], None
-    started = last = time.monotonic()
+    # last: the last output; window: when the current idle window began (the last output, or the
+    # last check that found the silent command still computing); mark: a CPU reading halfway through.
+    started = last = window = time.monotonic()
+    mark = None
 
     def take(data):
         chunks.append(data)
@@ -159,7 +184,8 @@ def run_bounded(argv, cwd=None, env=None, total=600, idle=None, echo=None):
                 data = None
             if data:
                 take(data)
-                last = time.monotonic()
+                last = window = time.monotonic()
+                mark = None
             elif data == b"":
                 eof = True
         if eof:
@@ -171,8 +197,17 @@ def run_bounded(argv, cwd=None, env=None, total=600, idle=None, echo=None):
         now = time.monotonic()
         if now - started >= total:
             reason = f"stopped after {total}s in total"
-        elif now - last >= idle:
-            reason = f"stopped after {idle}s with no output"
+        elif now - window >= idle:
+            cpu = group_cpu(proc.pid)
+            computing = (cpu is not None and mark is not None and mark[1] is not None
+                         and cpu - mark[1] >= BUSY_CPU * (now - mark[0]))
+            if computing:
+                window, mark = now, (now, cpu)
+            else:
+                quiet = round(now - last)
+                reason = f"stopped after {quiet}s with no output" + ("" if cpu is None else " and no CPU use")
+        elif mark is None and now - window >= idle / 2:
+            mark = (now, group_cpu(proc.pid))
         if reason:
             dump_stacks(proc.pid, proc)
             drain(5)
@@ -219,7 +254,11 @@ def main():
     except FileNotFoundError as error:
         print(f"opencode-bounded: {error}", file=sys.stderr)
         return 127
-    if reason:
+    if reason and "in total" in reason:
+        print(f"\nopencode-bounded: {reason}: the command ran past its total limit. If it was still making "
+              "progress, run its parts as separate commands or pass a larger --total; otherwise the stack dump "
+              "above, when present, shows where it was stuck.", file=sys.stderr)
+    elif reason:
         print(f"\nopencode-bounded: {reason}: the command hung. A hang is a defect to fix; the stack dump above, "
               "when present, shows where it blocked (commonly a server, thread, socket, or subprocess a test leaves "
               "running, or a client waiting for a response the server never finishes).", file=sys.stderr)

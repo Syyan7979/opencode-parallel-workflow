@@ -35,8 +35,9 @@ integrate:
    directly in the integration worktree (conflict resolutions, fixes) are kept. Only reruns reuse a
    RUN-ID: an integration worktree that lacks a source's starting commit was made by an earlier run
    from an older base and is refused (exit 2), so its old history is never replayed.
-3. Every --verify command runs there under opencode-bounded's hang limits. A pass is remembered for
-   that exact tree and command list, so an unchanged rerun does not test again. The integration also
+3. Every --verify command runs there under opencode-bounded's hang limits (one that runs
+   opencode-bounded itself keeps the limits it sets there, within the helper's 900 s total). A pass
+   is remembered for that exact tree and command list, so an unchanged rerun does not test again. The integration also
    fails when it deletes most of a file that already existed (at least half of 10+ lines, for example a
    README rewritten instead of extended), unless that path is passed with --allow-rewrite. A removed
    line that the same change adds to another file counts as moved, not deleted, so extracting code
@@ -412,7 +413,9 @@ def verify(path, commands, report):
     with log.open("w") as out:
         for command in commands:
             started = time.monotonic()
-            code, output, stopped = bounded.run_bounded(["sh", "-c", command], cwd=str(path), total=900)
+            # A command that runs opencode-bounded itself keeps the limits it sets: here only the total applies.
+            idle = 900 if "opencode-bounded" in command else None
+            code, output, stopped = bounded.run_bounded(["sh", "-c", command], cwd=str(path), total=900, idle=idle)
             out.write(f"$ {command}\n{output}\n")
             seconds = time.monotonic() - started
             if code:

@@ -31,7 +31,7 @@ Safety rules:
 - Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended). Lines the same change moves to another file do not count as deleted.
 - Each integration is named after its tasks, and one left by an earlier run is never reused, so its old history is never replayed into your checkout.
 - Implementers and the Scribe cannot push, merge, reset, clean or create worktrees. The Scribe edits only `.md`, `.html` and `.txt` files.
-- Every test command goes through `opencode-bounded`. It stops a command after 2 minutes without output or 10 minutes in total, and kills everything that command started, so a hanging test cannot stall the run.
+- Every test command goes through `opencode-bounded`. It stops a command that prints nothing and uses no CPU for 2 minutes, or runs 10 minutes in total, and kills everything that command started. A hanging test cannot stall the run, and a long silent computation is not mistaken for one.
 
 The `subagent-guard` plugin refuses orchestrator calls that would waste a round trip:
 
