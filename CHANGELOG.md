@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0 (2026-12-03)
+
+- New: a Reviewer agent (`agents/reviewer.md`) checks finished work against the requirements it is given. It is read-only (no edits, and no `git add`, `commit`, `checkout`, `switch`, `restore` or history rewrites) and reports only unmet requirements, each with its file and line. Extras the request did not ask for are not gaps, a requirement is never called met without being seen in the work, and suites are not rerun. There is one Reviewer per task, and a later look continues it, so it knows which gaps are still open. It replaces the Explore spec checks one for one. In the run that prompted it, 12 review or check jobs ran for 3 tasks, each a fresh agent that re-read the work.
+- Split rule: generated or mirrored files (coverage, catalogs, counts) and any export that must carry a new artifact belong, with their tests, to the task that changes their source. An integration had failed on coverage owned by a different task than the source it counts.
+- Verify rule: when the change feeds a requested export, the export's tests or validation go in `--verify`. An exporter that missed new artwork was found only after the apply, which cost a rerun of every final suite.
+- Implementers run `git status --ignored` before committing. A file the change needs that git ignores is added with `git add -f` when the project already commits files like it, and reported otherwise. An integration had failed because a demo's `.mp4` was ignored and never committed.
+- `subagent-guard` applies the search cap and the bounded-test rule to the Reviewer.
+- The installer adds `agents/reviewer.md` and defines the `reviewer` agent in your config.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.2.2 (2026-12-03)
 
 - New: task and integration worktrees get the checkout's Python virtualenv (any ignored directory with a `pyvenv.cfg`, such as `.venv`), as they already get `node_modules`, so a Python project's tests can import their dependencies in a worktree.

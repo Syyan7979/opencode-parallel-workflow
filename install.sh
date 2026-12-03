@@ -3,7 +3,7 @@
 # The first install copies the whole config directory to a backup; uninstall.sh restores it.
 set -euo pipefail
 
-VERSION="1.2.2"
+VERSION="1.3.0"
 NAME="opencode-parallel-workflow"
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$NAME"
