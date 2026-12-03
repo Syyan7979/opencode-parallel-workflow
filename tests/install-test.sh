@@ -6,7 +6,7 @@ set -euo pipefail
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/opw-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-FILES=(agents/orchestrator.md agents/implementer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded)
+FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded)
 FAILS=0
 CASE=""
 EXTRA_ENV=()
@@ -157,7 +157,7 @@ C="$H/xdg/opencode"
 install
 check "orchestrator points at the helper" grep -q "$C/scripts/opencode-parallel prepare" "$C/agents/orchestrator.md"
 check "implementer points at the runner" grep -q "$C/scripts/opencode-bounded" "$C/agents/implementer.md"
-check "no ~/.config/opencode path left" sh -c '! grep -l "~/.config/opencode" "$@"' _ "$C/agents/orchestrator.md" "$C/agents/implementer.md" "$C/agents/scribe.md" "$C/AGENTS.md" "$C/plugins/subagent-guard.js"
+check "no ~/.config/opencode path left" sh -c '! grep -l "~/.config/opencode" "$@"' _ "$C/agents/orchestrator.md" "$C/agents/implementer.md" "$C/agents/reviewer.md" "$C/agents/scribe.md" "$C/AGENTS.md" "$C/plugins/subagent-guard.js"
 check "nothing written to ~/.config" [ ! -e "$H/.config/opencode/opencode.json" ]
 uninstall
 check "uninstall removed the config it created" [ ! -e "$C" ]

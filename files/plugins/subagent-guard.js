@@ -5,7 +5,7 @@
 //   - an empty launch, or an identical one that is already running,
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
-//   - an Implementer or Scribe running a test suite outside opencode-bounded,
+//   - an Implementer, Reviewer, or Scribe running a test suite outside opencode-bounded,
 //   - an Orchestrator question whose only options are to continue or pause (or go on versus stop): it asks
 //     for no decision and stalls the run until the user clicks.
 // It also shortens a subagent's oversized grep or glob result (OpenCode caps read and shell output, not
@@ -36,7 +36,9 @@ const NO_OUTCOME = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go 
 const GO_ON = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go on)\b/i
 const HALT = /^(?:stop|pause|wait|hold|halt)\b/i
 // Subagent search results above these sizes are shortened; the note says how to see the rest.
-const SUBAGENTS = new Set(["explore", "general", "implementer", "scribe"])
+const SUBAGENTS = new Set(["explore", "general", "implementer", "reviewer", "scribe"])
+// Agents whose test commands must go through opencode-bounded.
+const BOUNDED = new Set(["implementer", "reviewer", "scribe"])
 const MAX_LINE = 300
 const MAX_OUTPUT = 30000
 const WRAPPER = /^(?:(?:\w+=\S*|timeout(?:\s+-\S+)*\s+\d+[smh]?|sudo|exec|time|nice(?:\s+-n\s*-?\d+)?|env(?:\s+\w+=\S*)*)\s+)+/
@@ -253,7 +255,7 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
     async before(call) {
       let refusal = null
       try {
-        if (call.tool === "shell" && (call.agent === "implementer" || call.agent === "scribe")) refusal = unboundedTest(call.input?.command)
+        if (call.tool === "shell" && BOUNDED.has(call.agent)) refusal = unboundedTest(call.input?.command)
         else if (call.tool === "question" && call.agent === "orchestrator") refusal = continueOnly(call.input)
         else if (call.tool === "subagent" && call.agent === "orchestrator") {
           refusal = await decide({ ...call.input, messageID: call.messageID }, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)

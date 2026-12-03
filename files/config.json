@@ -27,6 +27,15 @@
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "question", "resource": "*", "effect": "deny" }
       ]
+    },
+    "reviewer": {
+      "mode": "subagent",
+      "permissions": [
+        { "action": "external_directory", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" }
+      ]
     }
   },
   "add_rules": {

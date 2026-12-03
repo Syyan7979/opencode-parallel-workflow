@@ -9,7 +9,7 @@ PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$NAME"
 BACKUP_DIR="$STATE_DIR/backup"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-FILES=(agents/orchestrator.md agents/implementer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded)
+FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded)
 ASSUME_YES=0
 
 usage() {
@@ -145,7 +145,8 @@ BLOCK="$STATE_DIR/AGENTS.block.md"
 cp "$PKG_DIR/files/AGENTS.block.md" "$BLOCK"
 if [ "$CONFIG_DIR" != "$HOME/.config/opencode" ]; then
   helper rewrite-paths "$CONFIG_DIR" "$BLOCK" "$CONFIG_REAL/agents/orchestrator.md" \
-    "$CONFIG_REAL/agents/implementer.md" "$CONFIG_REAL/agents/scribe.md" "$CONFIG_REAL/plugins/subagent-guard.js"
+    "$CONFIG_REAL/agents/implementer.md" \
+    "$CONFIG_REAL/agents/reviewer.md" "$CONFIG_REAL/agents/scribe.md" "$CONFIG_REAL/plugins/subagent-guard.js"
 fi
 helper agents-md "$CONFIG_REAL" "$BLOCK" >/dev/null
 rm -f "$BLOCK"
@@ -155,7 +156,7 @@ say ""
 say "Installed. The default agent is now 'orchestrator'."
 printf '%s\n' "$NOTES" | sed -n 's/^note /  note: /p'
 for rel in ${REPLACED[@]+"${REPLACED[@]}"}; do say "  note: replaced your $rel (the original is in the backup)"; done
-for name in orchestrator implementer scribe; do
+for name in orchestrator implementer reviewer scribe; do
   if [ -e "$CONFIG_REAL/agent/$name.md" ]; then say "  note: agent/$name.md also defines '$name'; remove it if the workflow's version does not load"; fi
 done
 say ""

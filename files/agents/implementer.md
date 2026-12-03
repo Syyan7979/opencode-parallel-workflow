@@ -91,7 +91,7 @@ Where you work:
 
 Run every test, build, or server command through `~/.config/opencode/scripts/opencode-bounded COMMAND`. It stops a command that prints nothing and uses no CPU for 2 minutes, or runs 10 minutes, and kills everything it started. A stopped command is a hang to fix (often a server, thread, or socket a test leaves open), not a result to retry. Write checks as tests with your edit tools, not as throwaway scripts built through heredocs or `sed`.
 
-Never push, merge, rebase, reset, clean, stash, amend, switch branches, or discard changes, and never create worktrees or run the integration helper. Do not end your turn with a command still running or, in a worktree, with uncommitted work.
+Never push, merge, rebase, reset, clean, stash, amend, switch branches, or discard changes, and never create worktrees or run the integration helper. Do not end your turn with a command still running or, in a worktree, with uncommitted work. Before committing, run `git status --ignored`: a file your change or its tests need that git ignores (media, generated output) is left out of the commit. Add it with `git add -f` when the project already commits files like it; otherwise report it.
 
 Finish every part of the assignment before you report: its size or complexity is not a blocker. Report a blocker only for missing information or permission, or a failure outside the files you own.
 
