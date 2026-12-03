@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 (2026-12-04)
+
+- New: finished worktrees are removed. Task and integration worktrees were never removed, and on one project 207 of them held 19 GB, mostly linked-dependency caches and copies. `opencode-parallel prune PROJECT` removes worktrees whose commits all landed in one of your branches (cherry-picked commits included) and deletes their branches. Worktrees that never landed or never got a commit go after 7 days idle, and their branches are kept. A worktree with uncommitted or untracked work, a Git operation in progress, a lock, a running process, or a directory owned by another user is kept, and the report says why. `--dry-run` shows what would go.
+- `subagent-guard` prunes a run's integration and task worktrees as soon as the orchestrator ends a response with no subagent running, after review, fixes, apply and records. `prepare` also starts a background prune of anything that landed and sat idle for 2 hours (`OPENCODE_PRUNE_HOURS`); the 7-day limit is `OPENCODE_PRUNE_STALE_DAYS`. Set `OPENCODE_AUTO_PRUNE=0` to turn both off. Automatic prunes write their report to `.git/opencode-prune.log` in your project.
+- Fixed: Docker created a missing bind-mount source in a worktree (an ignored directory a Compose file mounts) as root, which kept the worktree from being removed. `prepare` and `integrate` now create such directories empty, owned by you. If Docker already did this in old worktrees, `prune` keeps them and prints the `sudo chown` command that frees them.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.3.0 (2026-12-03)
 
 - New: a Reviewer agent (`agents/reviewer.md`) checks finished work against the requirements it is given. It is read-only (no edits, and no `git add`, `commit`, `checkout`, `switch`, `restore` or history rewrites) and reports only unmet requirements, each with its file and line. Extras the request did not ask for are not gaps, a requirement is never called met without being seen in the work, and suites are not rerun. There is one Reviewer per task, and a later look continues it, so it knows which gaps are still open. It replaces the Explore spec checks one for one. In the run that prompted it, 12 review or check jobs ran for 3 tasks, each a fresh agent that re-read the work.
