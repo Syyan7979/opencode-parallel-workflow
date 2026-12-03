@@ -9,12 +9,16 @@
 //   - an Orchestrator question whose only options are to continue or pause (or go on versus stop): it asks
 //     for no decision and stalls the run until the user clicks.
 // It also shortens a subagent's oversized grep or glob result (OpenCode caps read and shell output, not
-// these), so one search cannot fill the context and force a compaction.
+// these), so one search cannot fill the context and force a compaction. When the Orchestrator ends a
+// response with no child still running, the run is over: it starts `opencode-parallel prune` for the
+// integration and task worktrees the run's integrate commands named, which removes the ones that landed.
 // Every internal failure fails open. Refusals are logged to $XDG_STATE_HOME/opencode/subagent-guard.jsonl.
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 
 const STATE = Symbol.for("opencode.subagent-guard.state")
 const EVENTS = Symbol.for("opencode.subagent-guard.events")
@@ -47,6 +51,9 @@ const children = (globalThis[STATE] ??= new Map()) // parent sessionID -> Map(ch
 // stepStarted: assistant messageID -> time; finished: child sessionID -> time its run last ended.
 const events = (globalThis[EVENTS] ??= { stepStarted: new Map(), finished: new Map() })
 const FINISHED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+const HELPER = [path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "opencode-parallel"),
+  path.join(os.homedir(), ".config", "opencode", "scripts", "opencode-parallel")].find((file) => fs.existsSync(file))
+const INTEGRATE_AT = /\bopencode-parallel\s+integrate\s+("[^"]+"|'[^']+'|\S+)/g
 
 export function noteEvent(event) {
   const at = typeof event?.created === "number" ? event.created : Date.now()
@@ -222,11 +229,53 @@ function record(call) {
   if (call.status !== "completed" || typeof id !== "string") return
   let known = children.get(call.sessionID)
   if (!known) children.set(call.sessionID, (known = new Map()))
-  if (known.has(id)) return
-  const agent = normalize(call.input?.agent)
   const prompt = String(call.input?.prompt ?? "")
-  known.set(id, { id, agent, prompt, description: String(call.input?.description ?? ""),
+  if (known.has(id)) {
+    known.get(id).more.push(prompt) // a continued child: its new prompt may run another integrate
+    return
+  }
+  const agent = normalize(call.input?.agent)
+  known.set(id, { id, agent, prompt, more: [], description: String(call.input?.description ?? ""),
     key: agent === "implementer" ? worktreeKey(prompt) : undefined })
+}
+
+/** The worktrees a run's integrate commands named, per project: [{ project, names }], each name
+ * `integrations/RUN-ID` or `tasks/ID`. */
+export function runWorktrees(records) {
+  const projects = new Map()
+  for (const record of records) {
+    for (const prompt of [record.prompt, ...(record.more ?? [])]) {
+      const starts = [...String(prompt).matchAll(INTEGRATE_AT)]
+      starts.forEach((match, index) => {
+        const command = prompt.slice(match.index, starts[index + 1]?.index ?? prompt.length).split(/(?<!\\)\n/)[0]
+        const project = match[1].replace(/^["']|["']$/g, "").replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, os.homedir())
+        const sources = [...integrationSources(command)]
+        const run = command.match(INTEGRATE)?.[1] ?? (sources.length ? integrationName(sources) : undefined)
+        if (!path.isAbsolute(project) || !run) return
+        if (!projects.has(project)) projects.set(project, new Set())
+        for (const name of [`integrations/${run}`, ...sources.map((id) => `tasks/${id}`)]) projects.get(project).add(name)
+      })
+    }
+  }
+  return [...projects].map(([project, names]) => ({ project, names: [...names] }))
+}
+
+function launchPrune({ project, names }) {
+  if (!HELPER) return
+  const child = spawn(HELPER, ["prune", project, "--log", "the end of an OpenCode run",
+    ...names.flatMap((name) => ["--finished", name])], { detached: true, stdio: "ignore" })
+  child.on("error", () => {}) // best effort
+  child.unref()
+}
+
+/** At the end of an Orchestrator response with no child still running, the run is over: prune the
+ * worktrees its integrations named (only the landed ones go). Returns what it launched. */
+export async function finishRun(sessionID, isRunning, launch = launchPrune) {
+  const records = [...(children.get(sessionID)?.values() ?? [])]
+  if (process.env.OPENCODE_AUTO_PRUNE === "0" || !records.length || (await running(records, isRunning)).length) return []
+  const runs = runWorktrees(records)
+  for (const run of runs) launch(run)
+  return runs
 }
 
 function log(entry) {
@@ -252,6 +301,7 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
     }
   }
   return {
+    isRunning,
     async before(call) {
       let refusal = null
       try {
@@ -283,13 +333,22 @@ export default {
   id: "subagent-guard",
   async setup(ctx) {
     if (typeof ctx.tool?.hook !== "function" || typeof ctx.session?.wait !== "function") return
+    const guard = createGuard(ctx)
     try {
       const stream = ctx.event?.subscribe?.({ types: ["session.step.started", ...FINISHED] })
       if (stream?.[Symbol.asyncIterator]) {
-        ;(async () => { try { for await (const event of stream) noteEvent(event) } catch { /* rule fails open */ } })()
+        ;(async () => {
+          try {
+            for await (const event of stream) {
+              noteEvent(event)
+              if (event?.type === "session.execution.succeeded" && typeof event.data?.sessionID === "string") {
+                finishRun(event.data.sessionID, guard.isRunning).catch(() => {})
+              }
+            }
+          } catch { /* rule fails open */ }
+        })()
       }
     } catch { /* rule fails open */ }
-    const guard = createGuard(ctx)
     await ctx.tool.hook("execute.before", guard.before)
     await ctx.tool.hook("execute.after", guard.after)
   },

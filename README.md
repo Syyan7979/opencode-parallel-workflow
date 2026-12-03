@@ -24,11 +24,13 @@ A small change goes to a single Implementer in your checkout. For a larger chang
 4. **Integrate.** `opencode-parallel integrate` cherry-picks every task's commits into an integration worktree and runs the combined test commands there. Only if they pass does it fast-forward your checkout.
 5. **Fix.** A failing test, a conflict or a missed requirement goes to one Implementer in the integration worktree, then integration runs again.
 6. **Record and restore.** A Scribe drafts your project's records (worklog, changelog or status entries, review packages) while the tasks run, and after the apply fills in the commit SHAs and test results. Parallel tasks never append to those files, so they cannot conflict on them. If your changes were stashed, the orchestrator asks whether to restore them now or keep them stashed. If a restore conflicts with the applied change, the conflict markers are left for you to resolve and the stash is kept.
+7. **Clean up.** When the run is over (reviewed, applied and recorded), its task and integration worktrees are removed, along with the branches whose commits landed. `prepare` also removes worktrees from earlier runs once they landed and sat idle for 2 hours; ones that never landed go after 7 days, and their branches are kept. `opencode-parallel prune PROJECT --dry-run` shows what would go, and `OPENCODE_AUTO_PRUNE=0` turns the automatic cleanup off.
 
 Safety rules:
 
 - Nothing is ever pushed, reset, cleaned or force-updated. Your changes are stashed only if you choose that.
 - Git refuses to overwrite your uncommitted or untracked files in the checkout.
+- A worktree with uncommitted or untracked work, a running process, or a Git operation in progress is never removed.
 - Integration fails if the combined change deletes most of an existing file (for example, a README rewritten instead of extended). Lines the same change moves to another file do not count as deleted.
 - Each integration is named after its tasks, and one left by an earlier run is never reused, so its old history is never replayed into your checkout.
 - Implementers and the Scribe cannot push, merge, reset, clean or create worktrees. The Scribe edits only `.md`, `.html` and `.txt` files.

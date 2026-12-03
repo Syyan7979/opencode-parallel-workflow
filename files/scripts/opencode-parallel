@@ -6,6 +6,7 @@
     opencode-parallel stash PROJECT
     opencode-parallel unstash PROJECT
     opencode-parallel list PROJECT
+    opencode-parallel prune PROJECT [--finished NAME ...] [--dry-run] [--log WHY]
 
 prepare: one branch `opencode/task-ID` and one worktree per task from the checkout's HEAD (or --base),
 outside the project at PARENT/.opencode-worktrees/NAME-HASH/tasks/ID. An existing task worktree is
@@ -22,8 +23,10 @@ worktree. Each Python virtualenv (an ignored directory with a `pyvenv.cfg`, such
 recreated as real directories with one link per file. Its small files that name the checkout
 (pyvenv.cfg, scripts in bin, .pth files and editable-install finders, direct_url.json) become copies
 that name the worktree, so the worktree's python imports and runs the worktree's code, and installing
-or removing a package there changes only the worktree. Nothing is installed and the checkout is never
-changed.
+or removing a package there changes only the worktree. A relative bind-mount source that the
+worktree's Compose file names but git left out (an ignored directory such as models/) is
+created empty, so Docker does not create it as root, which would keep prune from removing the
+worktree. Nothing is installed and the checkout is never changed.
 
 stash: sets the checkout's uncommitted changes to tracked files aside (`git stash push`, untracked
 files stay). unstash: restores the newest stash made by `stash`, staged changes included, and drops
@@ -52,16 +55,36 @@ integrate:
    onto it and verified again first; a rebase stopped by a conflict continues on the rerun once the
    files are resolved. Nothing is ever stashed, reset, cleaned, forced, or pushed.
 
+prune: removes this project's finished task and integration worktrees, so their files (linked
+dependencies, caches, build and render output) do not pile up. A worktree has landed when everything
+it committed is in a local branch outside opencode/, picked commits included. Each --finished NAME
+(tasks/ID or integrations/RUN-ID) belongs to a run that is over, so it is removed as soon as it has
+landed: the subagent-guard plugin passes a run's integration and task worktrees when the Orchestrator
+ends a response with no subagent still running, after the review, fixes, apply, and records. Any
+other worktree is removed once Git has not changed it (no commit, checkout, pick, stage, or verify)
+for 2 hours (OPENCODE_PRUNE_HOURS) after it landed, or for 7 days (OPENCODE_PRUNE_STALE_DAYS) when
+it committed nothing or its commits never landed; prepare starts such a prune in the background each
+time (OPENCODE_AUTO_PRUNE=0 turns off both automatic prunes). A worktree is kept, and named in the
+report once its time has passed, while it has uncommitted or untracked files, a Git operation in
+progress, a lock, a running process working in it, or a directory this user may not delete (such as
+one Docker created as root). A landed worktree's branch is deleted with it; any other keeps its
+branch, so its commits stay recoverable. Links are removed, never what they point to. --log appends
+the report, headed with WHY, to opencode-prune.log in the Git common directory (only when it removed
+or kept something); --dry-run reports without removing anything.
+
 Exit codes: 0 done, 1 verification failed, 2 refused (bad input or source), 3 conflict to resolve in
 the integration worktree (or, for unstash, in the checkout), 4 apply or restore refused by the
 checkout's state, 5 prepare refused: the checkout has uncommitted changes.
 """
 import argparse
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
 import os
+import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -198,9 +221,35 @@ def link_venv(source, target, project, worktree):
     link_tree(str(source), str(target), True, False)
 
 
+COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+# A relative bind-mount source: `- ./src:/dst`, `- ${VAR:-./src}:/dst`, or `source: ./src`.
+BIND_SOURCE = re.compile(r"""^\s*(?:-\s*["']?(?:\$\{\w+:-)?|source:\s*["']?)(\.{1,2}/[^}:"'\s]*)""", re.M)
+
+
+def mount_sources(worktree):
+    """The relative bind-mount sources the worktree's Compose files name, inside the worktree."""
+    found, top = [], worktree.resolve()
+    for name in COMPOSE_FILES:
+        try:
+            text = (worktree / name).read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for source in BIND_SOURCE.findall(text):
+            path = (worktree / source).resolve()
+            if path != top and path.is_relative_to(top):
+                found.append(path)
+    return found
+
+
 def link_dependencies(project, worktree):
-    """Give a worktree the checkout's installed node_modules and virtualenvs; returns the directories
-    linked now."""
+    """Give a worktree the checkout's installed node_modules and virtualenvs, and create the missing
+    sources of its Compose bind mounts; returns the dependency directories linked now."""
+    for path in mount_sources(worktree):
+        if not path.exists() and not path.is_symlink():
+            try:
+                path.mkdir(parents=True)
+            except OSError:
+                pass
     linked = []
     for rel in dependency_dirs(project):
         target = worktree / rel
@@ -261,6 +310,7 @@ def prepare(args):
     if dirty:
         print("note: uncommitted changes in the checkout are not in the worktrees and were left untouched: "
               + names(dirty))
+    prune_later(project, "prepare")
     return 1 if failed else 0
 
 
@@ -318,6 +368,214 @@ def list_worktrees(args):
         dirty = git(path, "status", "--porcelain", check=False).stdout.strip()
         print(f"{branch} {path} ahead={ahead}{' uncommitted' if dirty else ''}")
     return 0
+
+
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+
+
+def number_env(name, default):
+    try:
+        return max(0.0, float(os.environ.get(name, default)))
+    except ValueError:
+        return float(default)
+
+
+def common_dir(project):
+    return Path(git(project, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+
+
+def worktree_entries(project):
+    """Registered worktrees as {path: {"branch": ..., "locked": bool, "prunable": bool}}."""
+    entries, path = {}, None
+    for line in git(project, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[9:]).resolve()
+            entries[path] = {"branch": None, "locked": False, "prunable": False}
+        elif path is not None and line.startswith("branch "):
+            entries[path]["branch"] = line[7:].removeprefix("refs/heads/")
+        elif path is not None and line.split(" ")[0] in ("locked", "prunable"):
+            entries[path][line.split(" ")[0]] = True
+    return entries
+
+
+def last_change(gitdir):
+    """When Git last changed a worktree: its private Git directory's files (HEAD, index, the verify
+    stamp) and its HEAD log move on every commit, checkout, pick, stage, or verify."""
+    times = []
+    for entry in [*gitdir.iterdir(), gitdir / "logs" / "HEAD"]:
+        try:
+            times.append(entry.stat().st_mtime)
+        except OSError:
+            pass
+    return max(times, default=0)
+
+
+def in_use(paths):
+    """The worktrees a running process works in."""
+    used = set()
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return used
+    for entry in entries:
+        if entry.isdigit():
+            try:
+                cwd = Path(os.readlink(f"/proc/{entry}/cwd"))
+            except OSError:
+                continue
+            used.update(path for path in paths if cwd == path or cwd.is_relative_to(path))
+    return used
+
+
+def undeletable(path):
+    """(the first directory in the worktree another user owns whose entries this user may not
+    delete, or None; this user's own read-only directories, to make writable first). Links are not
+    followed."""
+    failed, readonly, me = [], [], os.getuid()
+    for root, dirs, files in os.walk(path, onerror=lambda error: failed.append(error.filename)):
+        if failed:
+            break
+        if (dirs or files) and not os.access(root, os.W_OK | os.X_OK):
+            if os.lstat(root).st_uid != me:
+                return root, readonly
+            readonly.append(root)
+    return (failed[0] if failed else None), readonly
+
+
+def owner(path):
+    try:
+        return pwd.getpwuid(os.lstat(path).st_uid).pw_name
+    except (KeyError, OSError):
+        return "another user"
+
+
+def prune(args):
+    project = toplevel(args.project)
+    root = worktree_root(project).resolve()
+    common = common_dir(project)
+    finished = {Path(name.strip("/")) for name in args.finished}
+    lock = (common / "opencode-prune.lock").open("w")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # one prune at a time per project; a later one waits its turn
+    landed_after = number_env("OPENCODE_PRUNE_HOURS", 2) * 3600
+    stale_after = number_env("OPENCODE_PRUNE_STALE_DAYS", 7) * 86400
+    now = time.time()
+    worktrees = {path: info for path, info in worktree_entries(project).items()
+                 if path.is_relative_to(root) and not info["prunable"]
+                 and (info["branch"] or "").startswith(("opencode/task-", "opencode/integrate-"))}
+    gitdirs = {path: Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip()) for path in worktrees}
+    changed = {path: last_change(gitdirs[path]) for path in worktrees}
+    # What landed: commits reachable from a local branch outside opencode/, and the commits those
+    # branches picked (the -x trailer, or a conflict resolution the integration recorded).
+    keep = [ref for ref in git(project, "for-each-ref", "--format=%(refname)", "refs/heads/").stdout.split()
+            if not ref.startswith("refs/heads/opencode/")]
+    picked = set(PICKED.findall(git(project, "log", "--format=%B", "--grep=cherry picked from commit", *keep).stdout)
+                 ) if keep else set()
+    for gitdir in gitdirs.values():
+        resolved = gitdir / "opencode-resolved"
+        if resolved.exists():
+            picked.update(resolved.read_text().split())
+
+    def landed(branch):
+        """(everything the branch committed landed, the branch never moved from where it was created)."""
+        moves = git(project, "reflog", "show", "--format=%H", f"refs/heads/{branch}", check=False).stdout.split()
+        unmoved = len(set(moves)) == 1
+        if not keep:
+            return False, unmoved
+        log = git(project, "log", "--no-merges", "--format=%x01%H%n%B", branch, "--not", *keep).stdout
+        commits = [commit.partition("\n") for commit in filter(None, log.split("\x01"))]
+        return all(sha in picked or set(PICKED.findall(body)) & picked for sha, _, body in commits), unmoved
+
+    used = in_use(list(worktrees))
+    report, removed, failed, left, foreign = [], 0, False, 0, []
+    free = shutil.disk_usage(root.parent).free
+    for path, info in sorted(worktrees.items()):
+        branch, name = info["branch"], path.relative_to(root)
+        idle = now - changed[path]
+        done, empty = landed(branch)
+        over = name in finished
+        wait = 0 if done and over else landed_after if done and not empty else stale_after
+        if idle < wait:
+            left += 1
+            continue
+        status = git(path, "--no-optional-locks", "status", "--porcelain", check=False).stdout.splitlines()
+        # An untracked link (an older helper linked whole dependency directories) holds no work.
+        links = [path / line[3:].rstrip("/") for line in status if line[:3] == "?? " and (path / line[3:].rstrip("/")).is_symlink()]
+        work = [line[3:] for line in status if path / line[3:].rstrip("/") not in links]
+        blocked = next((marker for marker in IN_PROGRESS if git_path(path, marker).exists()), None)
+        reason = None
+        if work:
+            reason = f"uncommitted or untracked files ({names(work)})"
+        elif info["locked"]:
+            reason = "locked (git worktree unlock it to allow pruning)"
+        elif blocked:
+            reason = f"a Git operation is in progress ({blocked})"
+        elif path in used:
+            reason = "a running process works in it"
+        else:
+            stuck, readonly = undeletable(path)
+            if stuck:
+                reason = f"{Path(stuck).relative_to(path)} belongs to {owner(stuck)}, so this user may not delete it"
+                foreign.append(path)
+        if reason:
+            report.append(f"kept {name}: {reason}")
+            left += 1
+            continue
+        if done and over:
+            why = "its run is over"
+        elif done and not empty:
+            why = "landed"
+        else:
+            why = f"{'committed nothing' if empty else 'never landed'}, idle {idle / 86400:.1f} days"
+        fate = f"branch {branch} {'deleted' if done else 'kept'}"
+        if args.dry_run:
+            report.append(f"would remove {name} ({why}; {fate})")
+            continue
+        for link in links:
+            link.unlink(missing_ok=True)
+        for directory in readonly:
+            os.chmod(directory, os.lstat(directory).st_mode | 0o700)
+        result = git(project, "worktree", "remove", str(path), check=False)
+        if result.returncode:
+            report.append(f"failed to remove {name}: {(result.stderr or result.stdout).strip()[:300]}")
+            failed = True
+            left += 1
+            continue
+        if done:
+            git(project, "branch", "-D", "--quiet", branch, check=False)
+        removed += 1
+        report.append(f"removed {name} ({why}; {fate})")
+    if not args.dry_run and removed:
+        freed = (shutil.disk_usage(root.parent).free - free) / 1e9
+        report.append(f"removed {removed} worktree(s), freed about {max(freed, 0):.1f} GB")
+    report.append(f"{left} worktree(s) left (recent, unfinished, or kept above)")
+    if foreign:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        report.append(f"{len(foreign)} finished worktree(s) hold directories another user owns (Docker creates a "
+                      f"missing bind-mount source as root). To let prune remove them, run once: "
+                      f"sudo chown -R {user}: {shlex.quote(str(root))}")
+    if args.log:
+        if len(report) == 1 and not args.dry_run:
+            return 0  # nothing removed or kept: nothing worth a log entry
+        path = common / "opencode-prune.log"
+        if path.exists() and path.stat().st_size > 1_000_000:
+            path.write_bytes(path.read_bytes()[-200_000:])
+        with path.open("a") as log:
+            log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} prune after {args.log}\n" + "\n".join(report) + "\n")
+    else:
+        print("\n".join(report))
+    return 1 if failed else 0
+
+
+def prune_later(project, why):
+    """Start a prune that outlives this command; it logs its report to opencode-prune.log."""
+    if os.environ.get("OPENCODE_AUTO_PRUNE", "1") == "0":
+        return
+    try:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "prune", str(project), "--log", why],
+                         cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
 
 
 
@@ -608,6 +866,13 @@ def main(argv=None):
     l = sub.add_parser("list", help="list task and integration worktrees")
     l.add_argument("project", type=Path)
     l.set_defaults(func=list_worktrees)
+    c = sub.add_parser("prune", help="remove finished task and integration worktrees")
+    c.add_argument("project", type=Path)
+    c.add_argument("--dry-run", action="store_true", help="report what would be removed, remove nothing")
+    c.add_argument("--finished", action="append", default=[], metavar="NAME",
+                   help="tasks/ID or integrations/RUN-ID of a run that is over: removed as soon as it landed")
+    c.add_argument("--log", metavar="WHY", help="append the report to opencode-prune.log, headed with WHY")
+    c.set_defaults(func=prune)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
