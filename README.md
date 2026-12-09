@@ -39,7 +39,7 @@ Safety rules:
 The `subagent-guard` plugin refuses orchestrator calls that would waste a round trip:
 
 - re-prompting a child that is still running
-- empty or duplicate launches
+- empty or duplicate launches, and launches that only stop or wait for another child, or that speak to a new child as if it had an earlier task (no launch can stop, cancel, or wait for another child). The refusal names the children still running, or says none is
 - a second Implementer on the same worktree
 - integrating while a task is still being written
 - an Implementer running tests outside `opencode-bounded`

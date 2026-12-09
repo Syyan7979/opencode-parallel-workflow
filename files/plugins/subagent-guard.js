@@ -2,7 +2,10 @@
 // commands that could hang the run:
 //   - re-prompting a child that is still running, or that finished after this response began (its
 //     notification is on its way; a follow-up makes it answer twice),
-//   - an empty launch, or an identical one that is already running,
+//   - a launch that asks for no work ("Stop.", "No action; the original is already running."), waits on
+//     another child's result ("When General reports, review it; if not yet, pending."), or speaks to a new
+//     child as if it had an earlier task ("Complete your existing review."), or an identical launch that is
+//     already running. Its refusal says which children, if any, are still running,
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
 //   - an Implementer, Reviewer, or Scribe running a test suite outside opencode-bounded,
@@ -24,7 +27,41 @@ const STATE = Symbol.for("opencode.subagent-guard.state")
 const EVENTS = Symbol.for("opencode.subagent-guard.events")
 const PROBE_MS = 250
 const MIN_TASK_CHARS = 12
-const EMPTY_TASK = /\b(?:no (?:work|task)\b|nothing to do|stand by|^\s*(?:wait|hold|noop|no-op)\b)/i
+// A new child sees only its prompt, and a launch cannot stop, cancel, or wait for another child. On
+// 2026-12-09 one Orchestrator response made over 100 launches like these, then ended its turn believing
+// work was still running when none was.
+// A prompt that opens by asking for no work: "Stop;", "Cancel this duplicate", "No action needed.", "Do nothing".
+const NO_WORK_LEAD = new RegExp("^(?:please\\s+)?(?:" + [
+  String.raw`(?:stop|cancel|abort|halt)(?:\s*(?:[,;.:!]|$)|\s+(?:immediately|now|here|working|without)\b|\s+(?:this|that)\s+(?:[\w-]+\s+)?(?:duplicate|redundant|extra|request|message|prompt|task|launch|call)\b)`,
+  String.raw`(?:no|nothing)\s+(?:(?:further|additional|extra|more|new|other)\s+)?(?:action|work|task|follow-?up)s?(?:\s+(?:is\s+)?(?:needed|required|necessary))?\s*(?:[,;.:!]|$)`,
+  String.raw`do\s+nothing\b`,
+  String.raw`this\s+(?:is|was)\s+(?:an?\s+)?(?:accidental\s+|mistaken\s+)?(?:duplicate|redundant)\b`,
+].join("|") + ")", "i")
+// A clause that asks for nothing: a constraint, a stop or wait, a note that the work is already running.
+// A prompt made only of these carries no task.
+const INERT = new RegExp("^(?:" + [
+  String.raw`(?:please\s+)?(?:stop|cancel|abort|halt|end)\b(?:\s+(?:here|now|immediately|working|this|that|it|(?:the\s+|this\s+|that\s+)?(?:duplicate|redundant|extra|unneeded|unnecessary|mistaken|pending)\b|without\b).*)?`,
+  String.raw`(?:no|not|nothing|never|none|without|don't|do not|avoid)\b.*`,
+  String.raw`(?:wait|hold|stand by|await|remain|keep waiting)\b.*`,
+  String.raw`(?:this is\s+(?:a\s+)?)?(?:duplicate|redundant|extra)\b.*`,
+  String.raw`(?:the\s+|your\s+|its\s+)?(?:original|prior|previous|existing|current|first)\b.*\b(?:already|still)\b.*`,
+  String.raw`.*\bpending`,
+  String.raw`(?:understood|thanks|thank you|ok|okay|noted|acknowledged)\b.*`,
+].join("|") + ")$", "i")
+const CLAUSE = /[.;!?:]+\s*|,\s*(?:then|and then|otherwise)\s+|\s+(?:then|and)\s+/i
+// Waiting on another child: "if none has arrived, return pending", "When General reports X, review it",
+// "the completion notification". The new child never receives that result.
+const AFTER = "(?:" + "when|once|as soon as|after|until".split("|").map((w) => `[${w[0].toUpperCase()}${w[0]}]${w.slice(1)}`).join("|") + ")"
+const WAITS_ON_CHILD = [
+  /\b(?:return|report|state|say|reply|answer|remain|respond)\s+(?:(?:only|with|as|that it is|its|the|status)\s+){0,3}["'`*]*pending["'`*]*(?=\s*(?:[.;,:)!]|$|\s+(?:until|unless|if|otherwise|when)\b))/i,
+  /(?:\bif\b[^.;]{0,120}?,|\botherwise,?|\belse,?)\s*["'`*]*pending["'`*]*(?=\s*(?:[.;,:)!]|$))/i,
+  // Agent names are matched capitalized, so "after general cleanup completes" is left alone.
+  new RegExp(String.raw`\b${AFTER}\s+(?:[Tt]he\s+|[Aa]\s+)?(?:[\w-]+\s+){0,3}?(?:General|Explore|Implementer|Reviewer|Scribe)(?:'s|’s)?\b[^.;]{0,100}?\b(?:reports?|returns?|arrives?|completes?|finishe?s|delivers?|provides?|gives?)\b`),
+  /\b(?:completion|result)\s+notification\b|\bnotification\s+(?:arrives|reports|has arrived)\b/i,
+]
+// Speaking to a new child as if it were an earlier one: "complete your existing review", "when your
+// running command returns". A new child has no earlier task; an existing one is continued by its sessionID.
+const EARLIER_TASK = /\byour\s+(?:(?:existing|current|original|assigned|prior|previous|ongoing|active|earlier|running)\s+(?:(?!(?:and|or|then|to|in|on|of|for|with)\s)[\w-]+\s+){0,3}?(?:assignment|task|review|audit|update|report|work|inspection|check|run|command|job|session|exploration|scope|fix|implementation)\b|(?:[\w-]+\s+){0,3}?(?:run|command|task|assignment|retry|job)\s+(?:naturally\s+)?(?:completes?|finishe?s|returns?|concludes?)\b)/i
 // A follow-up that only acknowledges a finished child wakes it for nothing (seen in the first new-pipeline run).
 const ACK_ONLY = /\b(?:stand by|no (?:further )?(?:follow-up|action) (?:is )?needed|nothing (?:more|else) (?:to do|is needed))\b/i
 const INTEGRATE = /\bopencode-parallel\s+integrate\s+(?:"[^"]+"|'[^']+'|\S+)(?:\s+([A-Za-z0-9][\w.-]*))?/
@@ -176,6 +213,32 @@ async function running(records, isRunning) {
   return records.filter((_, index) => flags[index])
 }
 
+/** Why a prompt gives its child nothing to do: "no task", "waits" (on another child's result), or
+ * "earlier task" (it speaks to a new child as if it had one); null for a real task. */
+export function idleLaunch(prompt) {
+  const text = String(prompt ?? "").trim()
+  const clauses = text.split(CLAUSE).map((clause) => clause.trim().replace(/^[-*`"'(]+|[`"')]+$/g, "")).filter(Boolean)
+  if (text.length < MIN_TASK_CHARS) return "no task"
+  if (WAITS_ON_CHILD.some((rule) => rule.test(text))) return "waits"
+  if (NO_WORK_LEAD.test(text) || clauses.every((clause) => INERT.test(clause))) return "no task"
+  if (EARLIER_TASK.test(text)) return "earlier task"
+  return null
+}
+
+/** What there is to wait for: the children still running, or that none is. Records cover the launches
+ * since the server started, so with none it says nothing about what runs. */
+export async function waitHint(records, isRunning) {
+  if (!records.length) return "Results of running children arrive as notifications: end this response to wait for them."
+  const busy = await running(records, isRunning)
+  if (!busy.length) {
+    return "No child of this session is running, so there is nothing to wait for: every result has arrived (one " +
+      "that just finished comes with this reply). Launch the next step with a real task, or give the final report " +
+      "if the work is done or blocked."
+  }
+  const names = busy.slice(0, 3).map(short).join(", ") + (busy.length > 3 ? ` and ${busy.length - 3} more` : "")
+  return `Still running: ${names}. Each result arrives as a notification: end this response to wait for them.`
+}
+
 /** Decide one subagent call. Returns a refusal message, or null to allow. */
 export async function decide(input, records, isRunning) {
   const agent = normalize(input.agent)
@@ -186,7 +249,7 @@ export async function decide(input, records, isRunning) {
       return `session ${short(target)} is still running. Its completion arrives as a notification on its own; ` +
         "do not poll or re-prompt it. End this response or launch other independent work."
     }
-    if (ACK_ONLY.test(prompt)) {
+    if (ACK_ONLY.test(prompt) || idleLaunch(prompt) === "no task") {
       return "this follow-up only acknowledges the child; it would wake it for nothing. Send a child a message only " +
         "when it has more work."
     }
@@ -197,9 +260,18 @@ export async function decide(input, records, isRunning) {
     }
     return null
   }
-  const trimmed = prompt.trim()
-  if (trimmed.length < MIN_TASK_CHARS || (trimmed.length < 80 && EMPTY_TASK.test(trimmed))) {
-    return `this ${agent} launch carries no task ("${trimmed.slice(0, 60)}"). To wait for running children, end this response.`
+  const idle = idleLaunch(prompt)
+  if (idle) {
+    const quoted = `("${prompt.trim().slice(0, 60)}")`
+    const why = {
+      "no task": `this ${agent} launch carries no task ${quoted}. A launch cannot stop, cancel, or wait for another ` +
+        "child: a duplicate just runs, so let it finish and ignore its result.",
+      waits: `this ${agent} launch waits on another child's result ${quoted}, but a new child sees only its prompt and ` +
+        "never receives another child's report. Launch it once that result has arrived, with the facts it needs in its prompt.",
+      "earlier task": `this launch starts a new ${agent}, which has no earlier task ${quoted}. To give an existing child ` +
+        "more work, continue it with its sessionID after its notification has arrived.",
+    }[idle]
+    return `${why} ${await waitHint(records, isRunning)}`
   }
   const identical = await running(records.filter((r) => r.agent === agent && normalize(r.prompt) === normalize(prompt)), isRunning)
   if (identical.length) return `an identical ${agent} launch is already running as ${short(identical[0])}.`
