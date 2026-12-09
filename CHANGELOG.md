@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 (2026-12-09)
+
+- Fixed: the orchestrator could stall a run with launches that do nothing. In one run it made over 100 launches like "Stop.", "No action; the original is already running." and "When General reports, review it; if not yet, pending." in a single response, as if a launch could cancel or wait for another child. About half got past the empty-launch check and became real sessions that replied "Understood". It then ended its turn saying work was still running when no child was, and nothing woke it again. `subagent-guard` now refuses a launch that asks for no work, one that waits on another child's result (a new child sees only its prompt), and one that speaks to a new child as if it had an earlier task ("complete your existing review"). It also refuses a follow-up to a child that carries no task. Checked against 2,190 recorded launches, it matched nothing outside that run that was not already refused.
+- The refusal now names the children still running, or says none is and the next step should be launched. It used to say "end this response" every time, which is how that run ended with nothing left to wait for.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.3.1 (2026-12-04)
 
 - New: finished worktrees are removed. Task and integration worktrees were never removed, and on one project 207 of them held 19 GB, mostly linked-dependency caches and copies. `opencode-parallel prune PROJECT` removes worktrees whose commits all landed in one of your branches (cherry-picked commits included) and deletes their branches. Worktrees that never landed or never got a commit go after 7 days idle, and their branches are kept. A worktree with uncommitted or untracked work, a Git operation in progress, a lock, a running process, or a directory owned by another user is kept, and the report says why. `--dry-run` shows what would go.
