@@ -12,7 +12,11 @@
 //   - an Orchestrator question that asks for no decision: its only options are to continue or pause (or go
 //     on versus stop), or one of them only waits or acknowledges ("Continue waiting", "Understood"). It
 //     stalls the run until the user clicks, and a running child's result arrives without it. Its refusal
-//     says which children, if any, are still running.
+//     says which children, if any, are still running. A question whose text only reports waiting on running
+//     work ("I'm waiting for the Scribe's ZIP", "The run is still active") is refused the same way.
+// A refused Orchestrator call made while one of its children runs is held until a child finishes (at most
+// OPENCODE_GUARD_HOLD_MINUTES, default 10), so the refusal arrives with that child's result instead of
+// inviting another try seconds later.
 // It also shortens a subagent's oversized grep or glob result (OpenCode caps read and shell output, not
 // these), so one search cannot fill the context and force a compaction. When the Orchestrator ends a
 // response with no child still running, the run is over: it starts `opencode-parallel prune` for the
@@ -28,6 +32,7 @@ import { fileURLToPath } from "node:url"
 const STATE = Symbol.for("opencode.subagent-guard.state")
 const EVENTS = Symbol.for("opencode.subagent-guard.events")
 const PROBE_MS = 250
+const HOLD_MS = (Number(process.env.OPENCODE_GUARD_HOLD_MINUTES) || 10) * 60_000
 const MIN_TASK_CHARS = 12
 // A new child sees only its prompt, and a launch cannot stop, cancel, or wait for another child. On
 // 2026-12-09 one Orchestrator response made over 100 launches like these, then ended its turn believing
@@ -80,6 +85,16 @@ const GO_ON = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go on)\b
 const HALT = /^(?:stop|pause|wait|hold|halt)\b/i
 // An option that only waits for a running child or acknowledges a status: "Wait for ZIP", "Continue waiting", "Understood".
 const WAIT_OPTION = /^(?:(?:continue|keep|just)\s+waiting|wait(?:ing)?|await(?:ing)?|understood|acknowledged?|noted|got it|ok(?:ay)?)\b/i
+// Question text that only reports waiting on a running job: "I'm waiting for its result", "The run is still active".
+const WAITING_TEXT = new RegExp([
+  String.raw`\b(?:I['’]m|I am|I['’]ll keep|I will keep)\s+(?:still\s+)?(?:waiting|holding)\b`,
+  String.raw`\bwaiting (?:for|on) (?:the|its|their|this|that|a|an)\b`,
+  String.raw`\bstill\s+(?:running|active|in progress|underway|working|pending|completing|validating|processing|preparing|being\s+\w+)\b`,
+  String.raw`\b(?:has|have)\s+not\s+(?:yet\s+)?(?:returned|reported|finished|completed|arrived)\b`,
+  String.raw`\bnot\s+(?:returned|reported|arrived)\s+yet\b`,
+  String.raw`\b(?:remains?|is)\s+(?:active|underway|in progress|running)\b`,
+  String.raw`\bawaiting\s+(?:its|the|their)\b`,
+].join("|"), "i")
 // Subagent search results above these sizes are shortened; the note says how to see the rest.
 const SUBAGENTS = new Set(["explore", "general", "implementer", "reviewer", "scribe"])
 // Agents whose test commands must go through opencode-bounded.
@@ -147,17 +162,21 @@ export function continueOnly(input) {
 }
 
 /** The refusal for an Orchestrator question that asks for no decision, or null: one whose options only go on or
- * stop, or one with an option that only waits or acknowledges. It ends with what is still running. */
+ * stop, one with an option that only waits or acknowledges, or one whose text only reports waiting on running
+ * work. It ends with what is still running. */
 export async function questionRefusal(input, records, isRunning) {
   let refusal = continueOnly(input)
-  if (!refusal) {
-    for (const question of questionsOf(input)) {
-      const label = labelsOf(question).find((text) => WAIT_OPTION.test(text))
-      if (!label) continue
-      refusal = `${quote(question)} offers "${label}", which only waits or acknowledges: the user has no decision to ` +
-        "make, and a question cannot wait for a child. Report progress as plain text."
-      break
-    }
+  for (const question of refusal ? [] : questionsOf(input)) {
+    const label = labelsOf(question).find((text) => WAIT_OPTION.test(text))
+    if (!label) continue
+    refusal = `${quote(question)} offers "${label}", which only waits or acknowledges: the user has no decision to ` +
+      "make, and a question cannot wait for a child. Report progress as plain text."
+    break
+  }
+  const waiting = refusal ? undefined : questionsOf(input).find((question) => WAITING_TEXT.test(String(question?.question ?? "")))
+  if (waiting) {
+    refusal = `${quote(waiting)} reports that you are waiting on running work: the user has no decision to make, and a ` +
+      "question cannot wait for a child. Report progress as plain text."
   }
   return refusal && `${refusal} ${await waitHint(records, isRunning)}`
 }
@@ -382,7 +401,7 @@ function log(entry) {
   } catch { /* best effort */ }
 }
 
-export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
+export function createGuard(ctx, { probeMs = PROBE_MS, holdMs = HOLD_MS } = {}) {
   // A running child's wait() stays pending; an idle one resolves at once.
   const isRunning = async (sessionID) => {
     let timer
@@ -396,22 +415,53 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
       clearTimeout(timer)
     }
   }
+  // The first of these sessions to go idle, or null once ms have passed.
+  const firstIdle = async (ids, ms) => {
+    let timer
+    try {
+      return await Promise.race([
+        ...ids.map((id) => Promise.resolve(ctx.session.wait({ sessionID: id })).then(() => id, () => id)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  const check = async (call) => {
+    const records = [...(children.get(call.sessionID)?.values() ?? [])]
+    if (call.tool === "shell" && BOUNDED.has(call.agent)) return unboundedTest(call.input?.command)
+    if (call.tool === "question" && call.agent === "orchestrator") return questionRefusal(call.input, records, isRunning)
+    if (call.tool === "subagent" && call.agent === "orchestrator") {
+      return decide({ ...call.input, messageID: call.messageID }, records, isRunning)
+    }
+    return null
+  }
   return {
     isRunning,
     async before(call) {
       let refusal = null
+      let held
       try {
-        if (call.tool === "shell" && BOUNDED.has(call.agent)) refusal = unboundedTest(call.input?.command)
-        else if (call.tool === "question" && call.agent === "orchestrator") {
-          refusal = await questionRefusal(call.input, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
-        } else if (call.tool === "subagent" && call.agent === "orchestrator") {
-          refusal = await decide({ ...call.input, messageID: call.messageID }, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
+        refusal = await check(call)
+        // Refused at once, the Orchestrator tries again seconds later (one run asked twenty status questions in
+        // twelve minutes). Held until a child finishes, the refusal arrives together with that child's result.
+        if (refusal && call.agent === "orchestrator" && (call.tool === "question" || call.tool === "subagent")) {
+          const records = [...(children.get(call.sessionID)?.values() ?? [])]
+          const busy = await running(records, isRunning)
+          const started = Date.now()
+          const done = busy.length ? await firstIdle(busy.map((record) => record.id), holdMs) : null
+          if (busy.length) held = Date.now() - started
+          if (done) {
+            const finished = records.find((record) => record.id === done)
+            refusal = `held until ${short(finished)} finished; its result arrives as a notification right after this ` +
+              `reply. ${(await check(call)) ?? "Act on that result before sending anything that depends on it."}`
+          }
         }
       } catch {
-        return // fail open
+        if (!refusal) return // fail open
       }
       if (!refusal) return
-      log({ parent: call.sessionID, agent: call.input?.agent ?? call.agent, tool: call.tool, refusal })
+      log({ parent: call.sessionID, agent: call.input?.agent ?? call.agent, tool: call.tool, refusal, ...(held === undefined ? {} : { heldMs: held }) })
       const what = { shell: "command", question: "question" }[call.tool] ?? "launch"
       throw new Error(`subagent-guard refused this ${what}: ${refusal}`)
     },

@@ -43,7 +43,9 @@ The `subagent-guard` plugin refuses orchestrator calls that would waste a round 
 - a second Implementer on the same worktree
 - integrating while a task is still being written
 - an Implementer running tests outside `opencode-bounded`
-- a question to you whose options name no outcome (Continue, Pause, Yes), or that offers to wait for a running child or asks you to acknowledge a status (Continue waiting, Understood): questions are only for decisions the orchestrator cannot make, and a child's result arrives without one
+- a question to you whose options name no outcome (Continue, Pause, Yes), that offers to wait for a running child or asks you to acknowledge a status (Continue waiting, Understood), or that only reports it is waiting ("I'm waiting for the ZIP", "the run is still active"): questions are only for decisions the orchestrator cannot make, and a child's result arrives without one
+
+A call refused while one of the orchestrator's children is running is held until a child finishes (at most 10 minutes; set `OPENCODE_GUARD_HOLD_MINUTES` to change it), so the refusal arrives with that child's result instead of prompting another try seconds later.
 
 It also shortens a subagent's search result over 30,000 characters and says how to see the rest, so one broad search cannot fill a subagent's context.
 
