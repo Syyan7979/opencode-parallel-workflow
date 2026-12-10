@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.3 (2026-12-10)
+
+- Fixed: the orchestrator asked you questions that were only status updates. When it was waiting for the last step (a Scribe's ZIP, a final review), it asked things like "The ZIP is still being prepared. Continue waiting (Recommended) / Close without ZIP" instead of ending its response, and each question held the run until you clicked. One run asked eight of them, after being told to stop asking. `subagent-guard` now refuses a question with an option that only waits or acknowledges ("Wait for ZIP", "Continue waiting", "Understood"). Checked against 84 recorded questions, it refuses only those eight; real decisions such as "Authorize isolated migration" or "Approve these artifacts / Hold ZIP" are still asked.
+- A refused question now ends with the children still running, or says none is, like a refused launch. The refusal for re-prompting a running child also says not to ask you to wait for it.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.3.2 (2026-12-09)
 
 - Fixed: the orchestrator could stall a run with launches that do nothing. In one run it made over 100 launches like "Stop.", "No action; the original is already running." and "When General reports, review it; if not yet, pending." in a single response, as if a launch could cancel or wait for another child. About half got past the empty-launch check and became real sessions that replied "Understood". It then ended its turn saying work was still running when no child was, and nothing woke it again. `subagent-guard` now refuses a launch that asks for no work, one that waits on another child's result (a new child sees only its prompt), and one that speaks to a new child as if it had an earlier task ("complete your existing review"). It also refuses a follow-up to a child that carries no task. Checked against 2,190 recorded launches, it matched nothing outside that run that was not already refused.
