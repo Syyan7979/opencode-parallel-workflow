@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.4 (2026-12-10)
+
+- Fixed: 1.3.3 refused the orchestrator's waiting questions, but each refusal came back at once and it asked again seconds later: one run asked twenty "Wait for result (Recommended) / Stop now" questions in twelve minutes while a single test run went on, and each showed up in the session. A call the guard refuses while one of the orchestrator's children is running is now held until a child finishes (at most 10 minutes; `OPENCODE_GUARD_HOLD_MINUTES` changes it). The refusal then arrives together with that child's result, so there is nothing left to retry.
+- Fixed: a question that only reports it is waiting still reached you when its options looked like a choice, for example "I'm waiting for the captured details before creating the ZIP. Continue (Recommended) / Package summary only". `subagent-guard` now refuses a question whose text only reports waiting on running work ("I'm waiting for its result", "The run is still active", "has not returned yet"). It matches 42 of 116 recorded questions, all of them status updates.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.3.3 (2026-12-10)
 
 - Fixed: the orchestrator asked you questions that were only status updates. When it was waiting for the last step (a Scribe's ZIP, a final review), it asked things like "The ZIP is still being prepared. Continue waiting (Recommended) / Close without ZIP" instead of ending its response, and each question held the run until you clicked. One run asked eight of them, after being told to stop asking. `subagent-guard` now refuses a question with an option that only waits or acknowledges ("Wait for ZIP", "Continue waiting", "Understood"). Checked against 84 recorded questions, it refuses only those eight; real decisions such as "Authorize isolated migration" or "Approve these artifacts / Hold ZIP" are still asked.
