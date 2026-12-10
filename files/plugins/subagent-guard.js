@@ -9,8 +9,10 @@
 //   - a second Implementer for a task or integration worktree whose Implementer is still running,
 //   - integrating while one of the run's sources (or its integration worktree) is still being worked on,
 //   - an Implementer, Reviewer, or Scribe running a test suite outside opencode-bounded,
-//   - an Orchestrator question whose only options are to continue or pause (or go on versus stop): it asks
-//     for no decision and stalls the run until the user clicks.
+//   - an Orchestrator question that asks for no decision: its only options are to continue or pause (or go
+//     on versus stop), or one of them only waits or acknowledges ("Continue waiting", "Understood"). It
+//     stalls the run until the user clicks, and a running child's result arrives without it. Its refusal
+//     says which children, if any, are still running.
 // It also shortens a subagent's oversized grep or glob result (OpenCode caps read and shell output, not
 // these), so one search cannot fill the context and force a compaction. When the Orchestrator ends a
 // response with no child still running, the run is over: it starts `opencode-parallel prune` for the
@@ -76,6 +78,8 @@ const NO_OUTCOME = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go 
 // A check-in dressed as a choice: options that only go on or stop ("Continue as confirmed" / "Stop after tests").
 const GO_ON = /^(?:continue|proceed|resume|keep going|carry on|go ahead|go on)\b/i
 const HALT = /^(?:stop|pause|wait|hold|halt)\b/i
+// An option that only waits for a running child or acknowledges a status: "Wait for ZIP", "Continue waiting", "Understood".
+const WAIT_OPTION = /^(?:(?:continue|keep|just)\s+waiting|wait(?:ing)?|await(?:ing)?|understood|acknowledged?|noted|got it|ok(?:ay)?)\b/i
 // Subagent search results above these sizes are shortened; the note says how to see the rest.
 const SUBAGENTS = new Set(["explore", "general", "implementer", "reviewer", "scribe"])
 // Agents whose test commands must go through opencode-bounded.
@@ -122,21 +126,40 @@ export function unboundedTest(command) {
   return "run test suites through the hang-safe runner: `~/.config/opencode/scripts/opencode-bounded " + wrapped + "`."
 }
 
+const labelsOf = (question) => (Array.isArray(question?.options) ? question.options : [])
+  .map((option) => String(option?.label ?? "").replace(/\(recommended\)/i, "").trim())
+const questionsOf = (input) => (Array.isArray(input?.questions) ? input.questions : [])
+const quote = (question) => `"${String(question?.question ?? question?.header ?? "").slice(0, 80)}"`
+
 /** The refusal for a question that only asks whether to go on (every option names no outcome), or null. */
 export function continueOnly(input) {
-  const questions = Array.isArray(input?.questions) ? input.questions : []
-  const idle = questions.find((q) => {
-    const labels = (Array.isArray(q?.options) ? q.options : []).map((o) => String(o?.label ?? "").replace(/\(recommended\)/i, "").trim())
+  const idle = questionsOf(input).find((q) => {
+    const labels = labelsOf(q)
     if (!labels.length) return false
     if (labels.every((label) => NO_OUTCOME.test(label))) return true
     const go = labels.filter((label) => GO_ON.test(label)), halt = labels.filter((label) => HALT.test(label))
     return go.length > 0 && halt.length > 0 && go.length + halt.length === labels.length
   })
   if (!idle) return null
-  return `"${String(idle.question ?? idle.header ?? "").slice(0, 80)}" only asks whether to continue; its options name no ` +
-    "outcome. If this is a progress update, report it as plain text and keep working without waiting. If the user " +
-    "must decide something (an authorization, a destructive step, a choice between results), ask again with options " +
-    "that name each outcome."
+  return `${quote(idle)} only asks whether to continue; its options name no outcome. If this is a progress update, ` +
+    "report it as plain text. If the user must decide something (an authorization, a destructive step, a choice " +
+    "between results), ask again with options that name each outcome."
+}
+
+/** The refusal for an Orchestrator question that asks for no decision, or null: one whose options only go on or
+ * stop, or one with an option that only waits or acknowledges. It ends with what is still running. */
+export async function questionRefusal(input, records, isRunning) {
+  let refusal = continueOnly(input)
+  if (!refusal) {
+    for (const question of questionsOf(input)) {
+      const label = labelsOf(question).find((text) => WAIT_OPTION.test(text))
+      if (!label) continue
+      refusal = `${quote(question)} offers "${label}", which only waits or acknowledges: the user has no decision to ` +
+        "make, and a question cannot wait for a child. Report progress as plain text."
+      break
+    }
+  }
+  return refusal && `${refusal} ${await waitHint(records, isRunning)}`
 }
 
 /** One long matching line cut to MAX_LINE characters around its match (the line's start when none is found). */
@@ -247,7 +270,8 @@ export async function decide(input, records, isRunning) {
     const target = records.find((record) => record.id === input.sessionID)
     if (target && (await isRunning(target.id))) {
       return `session ${short(target)} is still running. Its completion arrives as a notification on its own; ` +
-        "do not poll or re-prompt it. End this response or launch other independent work."
+        "do not poll or re-prompt it, and do not ask the user to wait for it. End this response, naming it, or " +
+        "launch other independent work."
     }
     if (ACK_ONLY.test(prompt) || idleLaunch(prompt) === "no task") {
       return "this follow-up only acknowledges the child; it would wake it for nothing. Send a child a message only " +
@@ -378,8 +402,9 @@ export function createGuard(ctx, { probeMs = PROBE_MS } = {}) {
       let refusal = null
       try {
         if (call.tool === "shell" && BOUNDED.has(call.agent)) refusal = unboundedTest(call.input?.command)
-        else if (call.tool === "question" && call.agent === "orchestrator") refusal = continueOnly(call.input)
-        else if (call.tool === "subagent" && call.agent === "orchestrator") {
+        else if (call.tool === "question" && call.agent === "orchestrator") {
+          refusal = await questionRefusal(call.input, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
+        } else if (call.tool === "subagent" && call.agent === "orchestrator") {
           refusal = await decide({ ...call.input, messageID: call.messageID }, [...(children.get(call.sessionID)?.values() ?? [])], isRunning)
         }
       } catch {

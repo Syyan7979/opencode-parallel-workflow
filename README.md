@@ -43,7 +43,7 @@ The `subagent-guard` plugin refuses orchestrator calls that would waste a round 
 - a second Implementer on the same worktree
 - integrating while a task is still being written
 - an Implementer running tests outside `opencode-bounded`
-- a question to you whose options name no outcome (Continue, Pause, Yes): questions are only for decisions the orchestrator cannot make
+- a question to you whose options name no outcome (Continue, Pause, Yes), or that offers to wait for a running child or asks you to acknowledge a status (Continue waiting, Understood): questions are only for decisions the orchestrator cannot make, and a child's result arrives without one
 
 It also shortens a subagent's search result over 30,000 characters and says how to see the rest, so one broad search cannot fill a subagent's context.
 
