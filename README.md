@@ -59,10 +59,10 @@ No agent pins a model. Every agent uses the model you pick in OpenCode.
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.3.4.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.3.5.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.3.4.zip
+unzip opencode-parallel-workflow-v1.3.5.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```

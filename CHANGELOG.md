@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.5 (2026-12-12)
+
+- Fixed: an Implementer could report that it had no shell access and stop the run. It opened its task with a check that included `git merge-base --is-ancestor`, which only reads history, but the rule that blocks merges (`git merge*`) matched it too. OpenCode refuses the whole line when one part is denied, and says only "Permission denied: shell". Merges are still blocked; `git merge-base` now runs.
+- Fixed: the Implementer, Reviewer and Scribe were also denied `git worktree list`, and commands that named a path under `.opencode-worktrees/`, where the workflow keeps its own worktrees. Both are allowed now. Adding, removing and pruning worktrees and running the workflow's helpers are still blocked. Checked against 2,090 recorded shell commands from these agents: all 49 that were denied are now allowed, and nothing new is blocked.
+- These agents are now told that a denial blocks only that command line, so they rerun its allowed parts instead of giving up.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.3.4 (2026-12-10)
 
 - Fixed: 1.3.3 refused the orchestrator's waiting questions, but each refusal came back at once and it asked again seconds later: one run asked twenty "Wait for result (Recommended) / Stop now" questions in twelve minutes while a single test run went on, and each showed up in the session. A call the guard refuses while one of the orchestrator's children is running is now held until a child finishes (at most 10 minutes; `OPENCODE_GUARD_HOLD_MINUTES` changes it). The refusal then arrives together with that child's result, so there is nothing left to retry.
