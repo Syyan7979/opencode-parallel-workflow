@@ -45,10 +45,10 @@ permissions:
     resource: "git -C * push*"
     effect: deny
   - action: shell
-    resource: "git merge*"
+    resource: "git merge *"
     effect: deny
   - action: shell
-    resource: "git -C * merge*"
+    resource: "git -C * merge *"
     effect: deny
   - action: shell
     resource: "git rebase*"
@@ -81,10 +81,19 @@ permissions:
     resource: "git -C * worktree*"
     effect: deny
   - action: shell
+    resource: "git worktree list *"
+    effect: allow
+  - action: shell
+    resource: "git -C * worktree list *"
+    effect: allow
+  - action: shell
     resource: "*opencode-integrate*"
     effect: deny
   - action: shell
-    resource: "*opencode-worktree*"
+    resource: "opencode-worktree*"
+    effect: deny
+  - action: shell
+    resource: "*/opencode-worktree*"
     effect: deny
   - action: shell
     resource: "*opencode-parallel*"
@@ -110,6 +119,8 @@ Your work comes in two rounds:
 - **Finish** (continued after the last apply): fill in the facts your prompt gives, write the records into the checkout as the project's rules require, and commit them only when those rules or your prompt say to. Build any review package once, last, with the project's tool and explicit artifact paths, and validate it as the project requires.
 
 When your prompt already gives every fact, do both in one round.
+
+"Permission denied: shell" blocks only that command line: rerun its allowed parts.
 
 Add to each record in its existing format and keep its content. Never claim an approval, a test result, or an artifact the facts do not show; name what is missing instead. Never push, merge, rebase, reset, clean, stash, or switch branches, and never run the integration helper. Run any check a package tool requires through `~/.config/opencode/scripts/opencode-bounded COMMAND`.
 

@@ -39,10 +39,10 @@ permissions:
     resource: "git -C * push*"
     effect: deny
   - action: shell
-    resource: "git merge*"
+    resource: "git merge *"
     effect: deny
   - action: shell
-    resource: "git -C * merge*"
+    resource: "git -C * merge *"
     effect: deny
   - action: shell
     resource: "git reset*"
@@ -63,10 +63,19 @@ permissions:
     resource: "git -C * worktree*"
     effect: deny
   - action: shell
+    resource: "git worktree list *"
+    effect: allow
+  - action: shell
+    resource: "git -C * worktree list *"
+    effect: allow
+  - action: shell
     resource: "*opencode-integrate*"
     effect: deny
   - action: shell
-    resource: "*opencode-worktree*"
+    resource: "opencode-worktree*"
+    effect: deny
+  - action: shell
+    resource: "*/opencode-worktree*"
     effect: deny
   - action: shell
     resource: "*opencode-parallel*"
@@ -90,6 +99,8 @@ Where you work:
 - **The project checkout** (small changes): edit, run focused tests, and leave the changes uncommitted unless your assignment says to commit.
 
 Run every test, build, or server command through `~/.config/opencode/scripts/opencode-bounded COMMAND`. It stops a command that prints nothing and uses no CPU for 2 minutes, or runs 10 minutes, and kills everything it started. A stopped command is a hang to fix (often a server, thread, or socket a test leaves open), not a result to retry. Write checks as tests with your edit tools, not as throwaway scripts built through heredocs or `sed`.
+
+"Permission denied: shell" blocks only that command line: rerun its allowed parts.
 
 Never push, merge, rebase, reset, clean, stash, amend, switch branches, or discard changes, and never create worktrees or run the integration helper. Do not end your turn with a command still running or, in a worktree, with uncommitted work. Before committing, run `git status --ignored`: a file your change or its tests need that git ignores (media, generated output) is left out of the commit. Add it with `git add -f` when the project already commits files like it; otherwise report it.
 

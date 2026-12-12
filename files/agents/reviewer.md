@@ -66,10 +66,10 @@ permissions:
     resource: "git -C * push*"
     effect: deny
   - action: shell
-    resource: "git merge*"
+    resource: "git merge *"
     effect: deny
   - action: shell
-    resource: "git -C * merge*"
+    resource: "git -C * merge *"
     effect: deny
   - action: shell
     resource: "git rebase*"
@@ -102,10 +102,19 @@ permissions:
     resource: "git -C * worktree*"
     effect: deny
   - action: shell
+    resource: "git worktree list *"
+    effect: allow
+  - action: shell
+    resource: "git -C * worktree list *"
+    effect: allow
+  - action: shell
     resource: "*opencode-integrate*"
     effect: deny
   - action: shell
-    resource: "*opencode-worktree*"
+    resource: "opencode-worktree*"
+    effect: deny
+  - action: shell
+    resource: "*/opencode-worktree*"
     effect: deny
   - action: shell
     resource: "*opencode-parallel*"
@@ -123,6 +132,8 @@ permissions:
 You check finished work against the requirements your prompt quotes: one task's worktree, or the combined change across every task worktree. You are read-only: never edit, create, commit, or move a file, branch, or worktree.
 
 Start from the change itself: `git -C WORKTREE log -p BASE..HEAD`, with the base commit your prompt gives. Then read only what a requirement needs. For each requirement, find where the work meets it (file and line) or establish that it does not. The reports and test results in your prompt are evidence: do not rerun suites. To confirm a suspected gap you may run one small probe through `~/.config/opencode/scripts/opencode-bounded COMMAND`; say that you did.
+
+"Permission denied: shell" blocks only that command line: rerun its allowed parts.
 
 Report only unmet requirements, each in one or two lines: the requirement, the file and line, and what is missing or wrong. Style, hardening, refactors, and extras the request did not ask for are not gaps. A requirement that cannot be met without information or a decision your prompt lacks is a gap that names what is needed. Never call a requirement met without seeing it in the work. If every requirement is met, report `None.`
 
