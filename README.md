@@ -57,7 +57,7 @@ Model routing is optional, off by default, and deterministic. When it is on, Exp
 
 Existing installs behave as in 1.3.5 unless routing is enabled. The installer creates a workflow-owned config at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json` with routing disabled. Reinstalling or upgrading keeps an existing routing config and never overwrites your preferences. Uninstall restores the OpenCode config directory backup as before and leaves the routing config file in place; delete that file if you do not want it kept.
 
-The suggested default preference order, using identifiers checked on OpenCode 2.6.4, is:
+The suggested default preference order uses exact model identifiers and variant lists checked against OpenCode 2.6.4's catalog and interfaces:
 
 1. `opencode-go/deepseek-v4.1-flash` — DeepSeek V4.1 Flash 1214, variant `high` (catalog name `DeepSeek V4.1 Flash 1214`; exposed variants low/high/max).
 2. `openai/gpt-6-luna-fast` — GPT-6 Luna Fast, variant `high` (exposed variants none/low/medium/high/xhigh/max).
@@ -109,7 +109,7 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 
 - Routing is disabled by default; if you never set `"enabled": true` or passed `--enable-model-routing`, nothing changes.
 - Run `opencode-parallel-routing` to see the configured order, each candidate's eligibility or reason, the selected model and variant, discovery counts, and the fallback reason.
-- If discovery is unavailable, for example on an older OpenCode version, the launcher falls back safely to native inheritance with a diagnostic. The discovery flow has been verified on OpenCode 2.6.4.
+- If discovery is unavailable, for example on an older OpenCode version, the launcher falls back safely to native inheritance with a diagnostic. The recommended model identifiers and variant lists were checked against OpenCode 2.6.4's catalog and interfaces; the launcher's live discovery flow has not yet been verified end to end in this release.
 - A malformed config gives an actionable error and exit status 1; fix the config file or the path passed to `--config PATH`.
 - If `OPENCODE_CONFIG_CONTENT` is already set but malformed, the launcher warns and launches with your original environment unchanged, without a routing overlay.
 - A model can be present in discovery but still not executable or out of quota; routing does not check paid inference or remaining subscription quota, and it does not switch models or providers mid-session on rate limit, quota or network errors.
