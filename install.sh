@@ -3,24 +3,31 @@
 # The first install copies the whole config directory to a backup; uninstall.sh restores it.
 set -euo pipefail
 
-VERSION="1.3.5"
+VERSION="1.4.0"
 NAME="opencode-parallel-workflow"
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$NAME"
 BACKUP_DIR="$STATE_DIR/backup"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded)
+MODEL_ROUTING_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$NAME"
+MODEL_ROUTING_FILE="$MODEL_ROUTING_DIR/model-routing.json"
+FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py)
 ASSUME_YES=0
+ENABLE_MODEL_ROUTING=0
 
 usage() {
   cat <<EOF
-Usage: ./install.sh [--yes]
+Usage: ./install.sh [--yes] [--enable-model-routing]
 
 Installs the parallel orchestrator workflow $VERSION into $CONFIG_DIR.
 The first install backs up that whole directory to $BACKUP_DIR;
 $STATE_DIR/uninstall.sh puts the backup back.
 
   -y, --yes   do not ask for confirmation
+  --enable-model-routing
+              enable model routing in the workflow routing config; creates it with
+              recommended defaults if missing, or sets enabled true if an existing
+              config is present while preserving its preferences
   -h, --help  show this help
 EOF
 }
@@ -32,6 +39,7 @@ helper() { python3 -I "$PKG_DIR/lib/workflow_config.py" "$@"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     -y|--yes) ASSUME_YES=1 ;;
+    --enable-model-routing) ENABLE_MODEL_ROUTING=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -42,7 +50,7 @@ done
 command -v git >/dev/null 2>&1 || die "git is required"
 command -v python3 >/dev/null 2>&1 || die "python3 3.9 or newer is required"
 python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "python3 3.9 or newer is required"
-for rel in "${FILES[@]}" AGENTS.block.md config.json; do
+for rel in "${FILES[@]}" AGENTS.block.md config.json model-routing.json; do
   [ -f "$PKG_DIR/files/$rel" ] || die "package file missing: files/$rel (unzip the whole package)"
 done
 
@@ -82,13 +90,18 @@ if [ -f "$BACKUP_DIR/INFO" ]; then
   fi
 fi
 
-# Check that the config parses and merges before anything is copied or changed.
+# Check that the config parses and merges and that the routing config can be initialized
+# before anything is copied or changed.
 if [ "$EXISTED" = 1 ]; then
   CONFIG_FILE="$(helper merge-config "$CONFIG_REAL" "$PKG_DIR/files/config.json" --dry-run | sed -n 's/^config //p')" \
     || die "nothing was changed"
 else
   CONFIG_FILE="$CONFIG_REAL/opencode.json"
 fi
+ROUTING_FLAGS=(--dry-run)
+if [ "$ENABLE_MODEL_ROUTING" = 1 ]; then ROUTING_FLAGS+=(--enable); fi
+helper init-model-routing "$MODEL_ROUTING_FILE" "$PKG_DIR/files/model-routing.json" "${ROUTING_FLAGS[@]}" >/dev/null \
+  || die "nothing was changed"
 
 say "OpenCode parallel workflow $VERSION"
 say "  config directory: $CONFIG_DIR"
@@ -98,6 +111,11 @@ elif [ "$EXISTED" = 1 ]; then
   say "  backup:           full copy of the config directory to $BACKUP_DIR"
 else
   say "  backup:           none needed (no config yet); uninstall removes $CONFIG_DIR"
+fi
+if [ "$ENABLE_MODEL_ROUTING" = 1 ]; then
+  say "  model routing:    $MODEL_ROUTING_FILE (outside the config backup; enabled by this run)"
+else
+  say "  model routing:    $MODEL_ROUTING_FILE (outside the config backup; edit to enable)"
 fi
 say "  adds:             ${FILES[*]}"
 say "  edits:            AGENTS.md (adds a workflow section), $(basename "$CONFIG_FILE") (default agent"
@@ -129,7 +147,7 @@ cp "$PKG_DIR/README.md" "$STATE_DIR/README.md" 2>/dev/null || true
 
 trap 'say "install: stopped before finishing. Your original config is in $BACKUP_DIR; restore it with $STATE_DIR/uninstall.sh" >&2' ERR
 
-mkdir -p "$CONFIG_REAL/agents" "$CONFIG_REAL/plugins" "$CONFIG_REAL/scripts"
+mkdir -p "$CONFIG_REAL/agents" "$CONFIG_REAL/plugins" "$CONFIG_REAL/scripts" "$CONFIG_REAL/lib"
 NOTES="$(helper merge-config "$CONFIG_REAL" "$PKG_DIR/files/config.json")"
 
 REPLACED=()
@@ -139,7 +157,12 @@ for rel in "${FILES[@]}"; do
   fi
   cp "$PKG_DIR/files/$rel" "$CONFIG_REAL/$rel"
 done
-chmod 755 "$CONFIG_REAL/scripts/opencode-parallel" "$CONFIG_REAL/scripts/opencode-bounded"
+chmod 755 "$CONFIG_REAL/scripts/opencode-parallel" "$CONFIG_REAL/scripts/opencode-bounded" \
+  "$CONFIG_REAL/scripts/opencode-parallel-launch" "$CONFIG_REAL/scripts/opencode-parallel-routing"
+
+ROUTING_FLAGS=()
+if [ "$ENABLE_MODEL_ROUTING" = 1 ]; then ROUTING_FLAGS+=(--enable); fi
+ROUTING_NOTES="$(helper init-model-routing "$MODEL_ROUTING_FILE" "$PKG_DIR/files/model-routing.json" ${ROUTING_FLAGS[@]+"${ROUTING_FLAGS[@]}"})"
 
 BLOCK="$STATE_DIR/AGENTS.block.md"
 cp "$PKG_DIR/files/AGENTS.block.md" "$BLOCK"
@@ -155,6 +178,7 @@ trap - ERR
 say ""
 say "Installed. The default agent is now 'orchestrator'."
 printf '%s\n' "$NOTES" | sed -n 's/^note /  note: /p'
+printf '%s\n' "$ROUTING_NOTES" | sed -n 's/^note /  note: /p'
 for rel in ${REPLACED[@]+"${REPLACED[@]}"}; do say "  note: replaced your $rel (the original is in the backup)"; done
 for name in orchestrator implementer reviewer scribe; do
   if [ -e "$CONFIG_REAL/agent/$name.md" ]; then say "  note: agent/$name.md also defines '$name'; remove it if the workflow's version does not load"; fi

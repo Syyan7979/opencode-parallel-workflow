@@ -6,6 +6,7 @@ set -euo pipefail
 NAME="opencode-parallel-workflow"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$NAME"
 BACKUP_DIR="$STATE_DIR/backup"
+MODEL_ROUTING_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/$NAME/model-routing.json"
 ASSUME_YES=0
 
 usage() {
@@ -72,4 +73,7 @@ rm -rf "$BACKUP_DIR"
 say ""
 say "Uninstalled. Restart OpenCode to load your previous config. If the background service is running:"
 say "  opencode service restart"
+if [ -e "$MODEL_ROUTING_FILE" ]; then
+  say "Model routing config kept at $MODEL_ROUTING_FILE; delete it if you no longer need it."
+fi
 if [ -e "$ASIDE" ]; then say "Delete $ASIDE once you no longer need it."; fi

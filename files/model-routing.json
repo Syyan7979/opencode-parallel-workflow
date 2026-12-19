@@ -1,0 +1,17 @@
+{
+  "modelRouting": {
+    "enabled": false,
+    "strategy": "first-available",
+    "preferredModels": [
+      {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "variant": "high"
+      },
+      {
+        "model": "openai/gpt-6-luna-fast",
+        "variant": "high"
+      }
+    ],
+    "fallback": "inherit"
+  }
+}

@@ -2,6 +2,7 @@
 """Config edits for the opencode-parallel-workflow installer.
 
     workflow_config.py merge-config CONFIG_DIR PACKAGE_CONFIG_JSON [--dry-run]
+    workflow_config.py init-model-routing CONFIG_FILE PACKAGE_JSON [--enable] [--dry-run]
     workflow_config.py agents-md CONFIG_DIR BLOCK_FILE
     workflow_config.py rewrite-paths CONFIG_DIR FILE [FILE ...]
 
@@ -11,6 +12,12 @@ default_agent, replaces the orchestrator and implementer entries, and adds the l
 build, general, and explore. An agent written in the older `agent` (v1) form gets its rule in that
 form, because an `agents` entry with the same name would replace the whole v1 entry. With
 --dry-run it only checks that the config parses and merges, and writes nothing.
+
+init-model-routing creates the workflow-owned model routing config from the package defaults when
+it is missing, or keeps an existing file untouched. With --enable it sets modelRouting.enabled to
+true, preserving all other keys and preferences; creating the file uses the package preferences.
+With --dry-run it checks and reports what it would do without writing anything or creating
+directories.
 
 agents-md adds the workflow section to AGENTS.md between markers, or refreshes that section on a
 reinstall. rewrite-paths points the `~/.config/opencode` paths in the prompts at CONFIG_DIR.
@@ -199,6 +206,95 @@ def merge_config(config_dir, package_file, dry_run=False):
         print(f"note {note}")
 
 
+def write_atomic(target, text, mode=None, preserve_mode=False):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if preserve_mode:
+            shutil.copymode(target, tmp)
+        else:
+            os.chmod(tmp, mode if mode is not None else 0o644)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def load_routing_package(package_file):
+    package_file = Path(package_file)
+    try:
+        package = json.loads(package_file.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise Abort(f"cannot read {package_file}: {error}") from None
+    except json.JSONDecodeError as error:
+        raise Abort(f"cannot parse {package_file}: {error}") from None
+    if not isinstance(package, dict):
+        raise Abort(f"{package_file}: top level is not an object")
+    routing = package.get("modelRouting")
+    if not isinstance(routing, dict):
+        raise Abort(f"{package_file}: missing 'modelRouting' object")
+    if not isinstance(routing.get("enabled"), bool):
+        raise Abort(
+            f"{package_file}: 'modelRouting.enabled' must be a boolean (true or false)"
+        )
+    return package
+
+
+def init_model_routing(config_file, package_file, enable=False, dry_run=False):
+    target = Path(config_file)
+    package = load_routing_package(package_file)
+    notes = []
+
+    if not target.exists():
+        config = copy.deepcopy(package)
+        if enable:
+            config["modelRouting"]["enabled"] = True
+            notes.append("created model routing config with routing enabled")
+        else:
+            notes.append("created model routing config (disabled by default)")
+        text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+        json.loads(text)
+        if not dry_run:
+            write_atomic(target, text, mode=0o644)
+    elif not enable:
+        notes.append("kept existing model routing config")
+    else:
+        original = target.read_text(encoding="utf-8")
+        try:
+            plain = strip_jsonc(original)
+            config = json.loads(plain)
+        except Abort as error:
+            raise Abort(f"cannot parse {target}: {error}") from None
+        except json.JSONDecodeError as error:
+            raise Abort(f"cannot parse {target}: {error}") from None
+        except OSError as error:
+            raise Abort(f"cannot read {target}: {error}") from None
+        if not isinstance(config, dict):
+            raise Abort(f"{target}: top level is not an object")
+        if "modelRouting" not in config:
+            raise Abort(f"{target}: missing 'modelRouting' object")
+        routing = config["modelRouting"]
+        if not isinstance(routing, dict):
+            raise Abort(f"{target}: 'modelRouting' is not an object")
+        if routing.get("enabled") is True:
+            notes.append(f"model routing already enabled in {target}")
+        else:
+            routing["enabled"] = True
+            text = (
+                json.dumps(config, indent=indent_of(original), ensure_ascii=False) + "\n"
+            )
+            json.loads(text)
+            if not dry_run:
+                write_atomic(target, text, preserve_mode=True)
+            notes.append(f"enabled model routing in {target}")
+
+    print(f"routing-config {target}")
+    for note in notes:
+        print(f"note {note}")
+
+
 def agents_md(config_dir, block_file):
     path = Path(config_dir) / "AGENTS.md"
     block = Path(block_file).read_text(encoding="utf-8").rstrip("\n") + "\n"
@@ -228,6 +324,23 @@ def rewrite_paths(config_dir, files):
 def main(argv):
     if len(argv) in (3, 4) and argv[0] == "merge-config" and argv[3:] in ([], ["--dry-run"]):
         merge_config(argv[1], argv[2], dry_run=argv[3:] == ["--dry-run"])
+    elif argv and argv[0] == "init-model-routing":
+        options = argv[1:]
+        flags = [arg for arg in options if arg in ("--enable", "--dry-run")]
+        positional = [arg for arg in options if arg not in ("--enable", "--dry-run")]
+        if (
+            len(positional) != 2
+            or len(flags) != len(set(flags))
+            or any(arg.startswith("-") for arg in positional)
+        ):
+            print(__doc__, file=sys.stderr)
+            return 2
+        init_model_routing(
+            positional[0],
+            positional[1],
+            enable="--enable" in flags,
+            dry_run="--dry-run" in flags,
+        )
     elif len(argv) == 3 and argv[0] == "agents-md":
         agents_md(argv[1], argv[2])
     elif len(argv) >= 3 and argv[0] == "rewrite-paths":
