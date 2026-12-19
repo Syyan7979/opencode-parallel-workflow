@@ -79,7 +79,7 @@ The config schema:
 }
 ```
 
-Enable it by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry, is `high` when omitted, and when specified must match an exposed variant. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
+Enable it by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry; when specified it must exactly match an exposed model variant, and when omitted no explicit variant is requested (the model's/OpenCode's default handling applies). The recommended default entries above set `"variant": "high"` explicitly. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
 
 Launch OpenCode through the workflow launcher:
 
