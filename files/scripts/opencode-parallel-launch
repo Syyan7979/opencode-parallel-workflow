@@ -7,9 +7,12 @@ When model routing is disabled or its config file is missing, this is a
 transparent exec of `opencode` with the environment and arguments untouched.
 When enabled, it discovers effective models from a private temporary OpenCode
 server and, if a preferred model is eligible, adds a process-scoped
-OPENCODE_CONFIG_CONTENT overlay for the five designated subagents only. If
-routing cannot select a model (fallback = inherit), it launches with the
-original environment untouched and prints one diagnostic line to stderr.
+OPENCODE_CONFIG_CONTENT overlay for the five designated subagents only. For
+client commands that accept it, it also prepends --standalone so a private
+per-launch server inherits that overlay instead of the shared background
+service ignoring it. If routing cannot select a model (fallback = inherit), it
+launches with the original environment untouched and prints one diagnostic line
+to stderr.
 """
 import importlib.util
 import os
@@ -54,9 +57,20 @@ def main():
         )
         return 127
 
-    argv = [opencode_bin] + sys.argv[1:]
+    user_args = sys.argv[1:]
+    argv = [opencode_bin] + user_args
 
     if not config.enabled:
+        os.execvpe(opencode_bin, argv, os.environ)
+        return 127
+
+    analysis = mr.analyze_launch_args(user_args)
+    if analysis.has_server:
+        print(
+            "opencode-parallel-launch: warning: model routing cannot be applied "
+            "with --server; launching with the original environment unchanged",
+            file=sys.stderr,
+        )
         os.execvpe(opencode_bin, argv, os.environ)
         return 127
 
@@ -84,6 +98,8 @@ def main():
         os.execvpe(opencode_bin, argv, os.environ)
         return 127
 
+    if analysis.inject_standalone:
+        argv = [opencode_bin, "--standalone"] + user_args
     os.execvpe(opencode_bin, argv, launch_env)
     return 127
 

@@ -1085,6 +1085,137 @@ class OpenCodeDiscovery:
                 pass
 
 
+VALUE_GLOBAL_FLAGS = (
+    "--server",
+    "--session",
+    "-s",
+    "--prompt",
+    "-p",
+    "--log-level",
+    "--completions",
+)
+BOOLEAN_GLOBAL_FLAGS = (
+    "--standalone",
+    "--auto",
+    "--continue",
+    "-c",
+    "--help",
+    "-h",
+    "--version",
+    "-v",
+    "--wizard",
+    "--print-logs",
+)
+KNOWN_SUBCOMMANDS = (
+    "upgrade",
+    "update",
+    "uninstall",
+    "acp",
+    "api",
+    "debug",
+    "auth",
+    "mcp",
+    "plugin",
+    "models",
+    "stats",
+    "mini",
+    "run",
+    "session",
+    "service",
+    "reload",
+    "machine",
+    "pair",
+    "serve",
+)
+INJECTABLE_LAUNCH_TARGETS = (
+    "root",
+    "run",
+    "mini",
+    "api",
+    "debug agents",
+    "debug config",
+)
+
+
+@dataclass
+class LaunchArgAnalysis:
+    target: str
+    injectable: bool
+    has_standalone: bool
+    has_server: bool
+    inject_standalone: bool
+
+
+def analyze_launch_args(args: Sequence[str]) -> LaunchArgAnalysis:
+    """Classify OpenCode user arguments for `--standalone` injection.
+
+    Scans only flags before the `--` terminator, skipping global flags and
+    their values to find the first positional subcommand. Unknown first
+    positionals are treated as a root TUI directory positional.
+    """
+    tokens = [str(arg) for arg in args]
+    positionals: List[str] = []
+    has_standalone = False
+    has_server = False
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            break
+        if token == "--standalone":
+            has_standalone = True
+            index += 1
+            continue
+        if token == "--server" or token.startswith("--server="):
+            has_server = True
+            if token == "--server" and index + 1 < len(tokens):
+                index += 2
+            else:
+                index += 1
+            continue
+        if token in VALUE_GLOBAL_FLAGS:
+            if index + 1 < len(tokens):
+                index += 2
+            else:
+                index += 1
+            continue
+        if any(
+            token.startswith(flag + "=")
+            for flag in VALUE_GLOBAL_FLAGS
+            if flag.startswith("--")
+        ):
+            index += 1
+            continue
+        if token in BOOLEAN_GLOBAL_FLAGS:
+            index += 1
+            continue
+        if token.startswith("-") and token != "-":
+            # Unknown flag: skip it without assuming whether it takes a value.
+            index += 1
+            continue
+        positionals.append(token)
+        index += 1
+
+    target = "root"
+    if positionals:
+        first = positionals[0]
+        if first in KNOWN_SUBCOMMANDS:
+            if first == "debug":
+                subcommand = positionals[1] if len(positionals) > 1 else None
+                target = f"debug {subcommand}" if subcommand else "debug"
+            else:
+                target = first
+    injectable = target in INJECTABLE_LAUNCH_TARGETS
+    inject_standalone = injectable and not has_standalone and not has_server
+    return LaunchArgAnalysis(
+        target=target,
+        injectable=injectable,
+        has_standalone=has_standalone,
+        has_server=has_server,
+        inject_standalone=inject_standalone,
+    )
+
+
 def find_opencode_binary(
     exclude: Optional[Any] = None,
     env: Optional[Mapping[str, str]] = None,

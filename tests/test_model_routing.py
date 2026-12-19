@@ -1318,7 +1318,7 @@ class ScriptBehaviorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         data = json.loads(self.out_path.read_text(encoding="utf-8"))
-        self.assertEqual(data["argv"], args)
+        self.assertEqual(data["argv"], ["--standalone"] + args)
         merged = json.loads(data["env"]["OPENCODE_CONFIG_CONTENT"])
         self.assertEqual(merged["theme"], "dark")
         self.assertEqual(merged["agents"]["build"], {"mode": "primary"})
@@ -1768,6 +1768,233 @@ class DiscoveryParserTests(unittest.TestCase):
         self.assertEqual(models[0].key, "p/real-id")
         self.assertFalse(models[0].enabled)
         self.assertEqual(mr._variant_ids(models[0]), ["high"])
+
+
+class LaunchArgumentTests(unittest.TestCase):
+    def assertInject(self, args, target):
+        analysis = mr.analyze_launch_args(args)
+        self.assertEqual(analysis.target, target)
+        self.assertTrue(analysis.injectable)
+        self.assertTrue(analysis.inject_standalone)
+        self.assertFalse(analysis.has_standalone)
+        self.assertFalse(analysis.has_server)
+
+    def assertNoInject(self, args, target):
+        analysis = mr.analyze_launch_args(args)
+        self.assertEqual(analysis.target, target)
+        self.assertFalse(analysis.inject_standalone)
+
+    def test_root_tui_and_global_flags_inject(self):
+        for args in ([], ["/some/dir"], ["--prompt", "hi"], ["-c"]):
+            with self.subTest(args=args):
+                self.assertInject(args, "root")
+
+    def test_injectable_subcommands(self):
+        cases = [
+            (["run"], "run"),
+            (["run", "--agent", "explore", "hello"], "run"),
+            (["mini"], "mini"),
+            (["api"], "api"),
+            (["debug", "agents"], "debug agents"),
+            (["debug", "config"], "debug config"),
+            (["--log-level", "debug", "run", "--agent", "explore"], "run"),
+            (["--session", "abc", "run"], "run"),
+        ]
+        for args, target in cases:
+            with self.subTest(args=args):
+                self.assertInject(args, target)
+
+    def test_non_injectable_subcommands(self):
+        cases = [
+            (["debug", "paths"], "debug paths"),
+            (["debug", "heap-dump"], "debug heap-dump"),
+            (["service", "status"], "service"),
+            (["serve"], "serve"),
+            (["upgrade"], "upgrade"),
+            (["auth", "list"], "auth"),
+            (["models"], "models"),
+            (["session", "list"], "session"),
+            (["mcp", "add"], "mcp"),
+            (["plugin", "remove"], "plugin"),
+        ]
+        for args, target in cases:
+            with self.subTest(args=args):
+                analysis = mr.analyze_launch_args(args)
+                self.assertEqual(analysis.target, target)
+                self.assertNoInject(args, target)
+                self.assertFalse(analysis.injectable)
+
+    def test_existing_standalone_is_not_duplicated(self):
+        for args, target in (
+            (["--standalone", "run"], "run"),
+            (["run", "--standalone"], "run"),
+            (["--standalone", "debug", "agents"], "debug agents"),
+        ):
+            with self.subTest(args=args):
+                analysis = mr.analyze_launch_args(args)
+                self.assertEqual(analysis.target, target)
+                self.assertTrue(analysis.has_standalone)
+                self.assertFalse(analysis.inject_standalone)
+
+    def test_standalone_after_terminator_still_injects(self):
+        analysis = mr.analyze_launch_args(["run", "--", "--standalone"])
+        self.assertEqual(analysis.target, "run")
+        self.assertFalse(analysis.has_standalone)
+        self.assertTrue(analysis.inject_standalone)
+
+    def test_server_disables_injection_without_changing_args(self):
+        for args in (
+            ["--server", "http://127.0.0.1:49374"],
+            ["--server=http://127.0.0.1:49374"],
+            ["--server", "http://127.0.0.1:49374", "run"],
+            ["run", "--server=http://127.0.0.1:49374"],
+            ["--server", "http://a", "--server=http://b"],
+        ):
+            with self.subTest(args=args):
+                analysis = mr.analyze_launch_args(args)
+                self.assertTrue(analysis.has_server)
+                self.assertFalse(analysis.inject_standalone)
+
+    def test_server_after_terminator_is_not_a_server_flag(self):
+        analysis = mr.analyze_launch_args(["run", "--", "--server", "x"])
+        self.assertFalse(analysis.has_server)
+        self.assertTrue(analysis.inject_standalone)
+
+    def test_value_taking_global_flags_are_skipped_before_subcommand(self):
+        analysis = mr.analyze_launch_args(
+            ["--completions", "bash", "--prompt", "hi", "--log-level", "debug", "run"]
+        )
+        self.assertEqual(analysis.target, "run")
+        self.assertTrue(analysis.inject_standalone)
+
+    def test_unknown_first_positional_is_root_directory(self):
+        analysis = mr.analyze_launch_args(["/tmp/project"])
+        self.assertEqual(analysis.target, "root")
+        self.assertTrue(analysis.inject_standalone)
+
+
+class LaunchScriptStandaloneTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._temp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.bin_dir = self.tmp / "bin"
+        write_fake_opencode(self.bin_dir)
+        self.config_path = (
+            self.home
+            / ".config"
+            / "opencode-parallel-workflow"
+            / "model-routing.json"
+        )
+        self.out_path = self.tmp / "opencode-out.json"
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+    def env(self):
+        env = base_script_env(self.bin_dir, self.home)
+        env["FAKE_OPENCODE_OUT"] = str(self.out_path)
+        return env
+
+    def enable_routing(self):
+        write_routing_config(
+            self.config_path,
+            {
+                "enabled": True,
+                "preferredModels": [
+                    {"model": DEEPSEEK_MODEL, "variant": "high"}
+                ],
+            },
+        )
+
+    def read_out(self):
+        return json.loads(self.out_path.read_text(encoding="utf-8"))
+
+    def test_enabled_injects_standalone_and_preserves_all_args_in_order(self):
+        self.enable_routing()
+        args = ["run", "--agent", "explore", "--", "two words", "--server", "x"]
+        result = run_script(LAUNCH_SCRIPT, args, self.env(), cwd=str(self.tmp))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        data = self.read_out()
+        self.assertEqual(data["argv"], ["--standalone"] + args)
+        self.assertEqual(
+            data["env"]["OPENCODE_CONFIG_CONTENT"] is not None, True
+        )
+
+    def test_enabled_existing_standalone_not_duplicated_and_overlay_applies(self):
+        self.enable_routing()
+        args = ["debug", "agents", "--standalone"]
+        result = run_script(LAUNCH_SCRIPT, args, self.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        data = self.read_out()
+        self.assertEqual(data["argv"], args)
+        self.assertIsNotNone(data["env"]["OPENCODE_CONFIG_CONTENT"])
+
+    def test_enabled_non_injectable_target_gets_no_standalone(self):
+        self.enable_routing()
+        args = ["debug", "paths"]
+        result = run_script(LAUNCH_SCRIPT, args, self.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        data = self.read_out()
+        self.assertEqual(data["argv"], args)
+        self.assertIsNotNone(data["env"]["OPENCODE_CONFIG_CONTENT"])
+
+    def test_enabled_server_warns_and_preserves_env_byte_for_byte(self):
+        self.enable_routing()
+        original = '{ // keep\n "theme": "dark" }'
+        for args in (
+            ["--server", "http://127.0.0.1:49374", "run"],
+            ["run", "--server=http://127.0.0.1:49374"],
+        ):
+            with self.subTest(args=args):
+                self.out_path.unlink(missing_ok=True)
+                env = self.env()
+                env["OPENCODE_CONFIG_CONTENT"] = original
+                result = run_script(LAUNCH_SCRIPT, args, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--server", result.stderr)
+                self.assertIn("warning", result.stderr.lower())
+                data = self.read_out()
+                self.assertEqual(data["argv"], args)
+                self.assertEqual(
+                    data["env"]["OPENCODE_CONFIG_CONTENT"], original
+                )
+
+    def test_disabled_and_fallback_do_not_inject_standalone(self):
+        args = ["run", "hello"]
+        result = run_script(LAUNCH_SCRIPT, args, self.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_out()["argv"], args)
+        self.assertIsNone(self.read_out()["env"]["OPENCODE_CONFIG_CONTENT"])
+
+        write_routing_config(
+            self.config_path,
+            {
+                "enabled": True,
+                "preferredModels": [{"model": GPT_MODEL, "variant": "high"}],
+            },
+        )
+        self.out_path.unlink()
+        result = run_script(LAUNCH_SCRIPT, args, self.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fell back", result.stderr)
+        self.assertEqual(self.read_out()["argv"], args)
+
+    def test_malformed_existing_content_does_not_inject_standalone(self):
+        self.enable_routing()
+        env = self.env()
+        env["OPENCODE_CONFIG_CONTENT"] = "{broken"
+        args = ["run", "hello"]
+        result = run_script(LAUNCH_SCRIPT, args, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("warning", result.stderr.lower())
+        data = self.read_out()
+        self.assertEqual(data["argv"], args)
+        self.assertEqual(data["env"]["OPENCODE_CONFIG_CONTENT"], "{broken")
 
 
 if __name__ == "__main__":
