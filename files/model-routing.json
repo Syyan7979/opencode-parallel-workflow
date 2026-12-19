@@ -1,6 +1,6 @@
 {
   "modelRouting": {
-    "enabled": false,
+    "enabled": true,
     "strategy": "first-available",
     "preferredModels": [
       {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1 (2026-12-20)
+
+- Fixed: model routing is no longer limited to processes started through `scripts/opencode-parallel-launch`. A new server plugin, `plugins/parallel-model-routing.js`, applies the resolved model inside every OpenCode server, so all sessions — including plain `opencode` and the shared background `serve --service` server — route the five subagents by default without an environment overlay or static config pins. The plugin applies the model only to Explore, General, Implementer, Reviewer and Scribe; the Orchestrator keeps the model and reasoning variant you select in OpenCode, and the Build agent and all other agents are untouched.
+- The plugin resolves the first-available chain (`opencode-go/deepseek-v4.1-flash` → `openai/gpt-6-luna-fast` → native inheritance) from `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, and re-resolves on plugin load/reload and on model/provider update events (reloading agents only when the selected model changes). A missing, malformed or disabled config leaves the plugin as a pure no-op with native inheritance.
+- Changed: the default routing config now ships with `"enabled": true`, so new installs route by default. Reinstalling or upgrading preserves an existing routing config unchanged, including a disabled one; enable it with `"enabled": true` or `install.sh --enable-model-routing`. The preferred model order, variants and fallback are unchanged.
+- Unchanged: `scripts/opencode-parallel-launch` keeps its process-scoped `OPENCODE_CONFIG_CONTENT` overlay and `--standalone` behavior; it applies the same resolved model to the process it launches.
+- Installer/upgrade/uninstall: the installer adds `plugins/parallel-model-routing.js` to the OpenCode config directory; uninstall restores the config backup as before, removing the plugin with the other installed files, and leaves the routing config file in place.
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.4.0 (2026-12-19)
 
 - New: optional, deterministic, pre-launch subagent model routing. When enabled and OpenCode is launched through the workflow launcher, Explore, General, Implementer, Reviewer and Scribe share one resolved model; the Orchestrator keeps the model and reasoning variant you select in OpenCode, and the Build agent and all other agents are untouched. There is no role-specific model selection, runtime switching, LLM-based routing, task classification, or change to delegation, worktrees or permissions.

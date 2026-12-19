@@ -49,13 +49,15 @@ A call refused while one of the orchestrator's children is running is held until
 
 It also shortens a subagent's search result over 30,000 characters and says how to see the rest, so one broad search cannot fill a subagent's context.
 
-By default no agent pins a model. Every agent uses the model you pick in OpenCode. With the optional model routing described below enabled and OpenCode launched through the workflow launcher, the five subagents use one resolved shared model, while the Orchestrator keeps the model and reasoning variant you select in OpenCode.
+New installs enable model routing by default. When it is on, the five subagents use one resolved shared model in every OpenCode session — plain `opencode` runs and the shared background service included — while the Orchestrator keeps the model and reasoning variant you select in OpenCode.
 
 ## Subagent model routing
 
-Model routing is optional, off by default, and deterministic. When it is on, Explore, General, Implementer, Reviewer and Scribe share one resolved model chosen before launch from a preference list. The Orchestrator keeps whichever model and reasoning variant you select in OpenCode, the Build agent and all other agents are untouched, and delegation, worktrees and permissions do not change. There is no role-specific model selection, no runtime switching, no LLM-based routing and no task classification.
+Model routing is deterministic and enabled by default for new installs. When it is on, Explore, General, Implementer, Reviewer and Scribe share one resolved model chosen from a preference list. The Orchestrator keeps whichever model and reasoning variant you select in OpenCode, the Build agent and all other agents are untouched, and delegation, worktrees and permissions do not change. There is no role-specific model selection, no LLM-based routing and no task classification.
 
-Existing installs behave as in 1.3.5 unless routing is enabled. The installer creates a workflow-owned config at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json` with routing disabled. Reinstalling or upgrading keeps an existing routing config and never overwrites your preferences. Uninstall restores the OpenCode config directory backup as before and leaves the routing config file in place; delete that file if you do not want it kept.
+A server plugin (`plugins/parallel-model-routing.js`) applies the resolved model inside every OpenCode server, so all sessions — including plain `opencode` and the shared background `serve --service` server — get it without launching through a wrapper. It re-resolves on plugin load/reload and on model/provider update events (reloading agents only when the selection changes), following the first-available chain `opencode-go/deepseek-v4.1-flash` → `openai/gpt-6-luna-fast` → native inheritance. `scripts/opencode-parallel-launch` keeps its process-scoped environment-overlay behavior and applies the same resolved model to the process it launches.
+
+The installer creates a workflow-owned config at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json` with routing enabled. Existing installs keep their current config: upgrading from 1.4.0 leaves a disabled config disabled, and you can enable it by setting `"enabled": true` or running `install.sh --enable-model-routing`. Reinstalling or upgrading keeps an existing routing config and never overwrites your preferences. Uninstall restores the OpenCode config directory backup as before (removing the plugin with the rest of the installed files) and leaves the routing config file in place; delete that file if you do not want it kept.
 
 The suggested default preference order uses exact model identifiers and variant lists checked against OpenCode 2.6.4's catalog and interfaces:
 
@@ -68,7 +70,7 @@ The config schema:
 ```json
 {
   "modelRouting": {
-    "enabled": false,
+    "enabled": true,
     "strategy": "first-available",
     "preferredModels": [
       { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
@@ -79,9 +81,9 @@ The config schema:
 }
 ```
 
-Enable it by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry; when specified it must exactly match an exposed model variant, and when omitted no explicit variant is requested (the model's/OpenCode's default handling applies). The recommended default entries above set `"variant": "high"` explicitly. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
+Routing is on by default for new installs; enable an existing disabled config by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry; when specified it must exactly match an exposed model variant, and when omitted no explicit variant is requested (the model's/OpenCode's default handling applies). The recommended default entries above set `"variant": "high"` explicitly. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1; the server plugin is a no-op (native inheritance) when the config is missing, malformed or disabled. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
 
-Launch OpenCode through the workflow launcher:
+Launching through the workflow launcher also applies the same routing to that process through a process-scoped overlay:
 
 ```sh
 ~/.config/opencode/scripts/opencode-parallel-launch [normal opencode args...]
@@ -107,7 +109,8 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 
 ### Model routing troubleshooting
 
-- Routing is disabled by default; if you never set `"enabled": true` or passed `--enable-model-routing`, nothing changes.
+- Routing is enabled by default for new installs; existing configs keep their value. To turn it off, set `"enabled": false`.
+- The server plugin applies the resolved model to all sessions (including the shared background service); restart OpenCode (`opencode service restart` if the background service is running) after editing the config to reload it immediately. It also re-resolves on model/provider update events.
 - Run `opencode-parallel-routing` to see the configured order, each candidate's eligibility or reason, the selected model and variant, discovery counts, and the fallback reason.
 - If discovery is unavailable, for example on an older OpenCode version, the launcher falls back safely to native inheritance with a diagnostic. The recommended model identifiers and variant lists were checked against OpenCode 2.6.4's catalog and interfaces. Live non-inference checks against OpenCode 2.6.4 confirmed that `debug agents` through the launcher receives the routed subagent models via `--standalone` auto-injection, that non-injectable commands such as `debug paths` start without an unrecognized flag, and that `run --help` works; actual model execution and quota are not checked without inference.
 - Running through `opencode-parallel-launch` with `--server URL` or `--server=URL` warns that model routing cannot apply and launches with your original environment unchanged, because an already-running external server cannot receive this client's environment overlay.
@@ -126,23 +129,23 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.4.0.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.4.1.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.4.0.zip
+unzip opencode-parallel-workflow-v1.4.1.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```
 
-The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. Pass `--enable-model-routing` to write the routing config with routing enabled. Then restart OpenCode (`opencode service restart` if the background service is running).
+The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. New installs write the routing config with routing enabled; pass `--enable-model-routing` to enable an existing disabled config. Then restart OpenCode (`opencode service restart` if the background service is running).
 
-Upgrading from 1.3.5: run the new `install.sh`. The installer keeps the existing backup and preserves any existing routing config.
+Upgrading from 1.4.0: run the new `install.sh`. The installer keeps the existing backup and preserves any existing routing config; enable a previously disabled config with `--enable-model-routing` or by setting `"enabled": true`.
 
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
-- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
-- **Creates the routing config** at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, with routing disabled by default; `--enable-model-routing` sets `"enabled": true`. An existing routing config is preserved on reinstall or upgrade. Uninstall leaves this file in place.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
+- **Creates the routing config** at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, with routing enabled by default for new installs; `--enable-model-routing` sets `"enabled": true` on an existing config. An existing routing config is preserved on reinstall or upgrade. Uninstall leaves this file in place.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
   - sets `default_agent` to `orchestrator`
@@ -170,7 +173,7 @@ This restores the backup, so your config is exactly what it was before the first
 - a symlinked config directory
 - a custom `XDG_CONFIG_HOME`
 - a config file that cannot be parsed
-- routing config creation with routing disabled by default
+- routing config creation with routing enabled by default
 - enabling routing with `--enable-model-routing`
 - preserving an existing routing config on reinstall and upgrade
 - leaving the routing config in place on uninstall

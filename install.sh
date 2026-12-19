@@ -3,7 +3,7 @@
 # The first install copies the whole config directory to a backup; uninstall.sh restores it.
 set -euo pipefail
 
-VERSION="1.4.0"
+VERSION="1.4.1"
 NAME="opencode-parallel-workflow"
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$NAME"
@@ -11,7 +11,7 @@ BACKUP_DIR="$STATE_DIR/backup"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 MODEL_ROUTING_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$NAME"
 MODEL_ROUTING_FILE="$MODEL_ROUTING_DIR/model-routing.json"
-FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py)
+FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py)
 ASSUME_YES=0
 ENABLE_MODEL_ROUTING=0
 

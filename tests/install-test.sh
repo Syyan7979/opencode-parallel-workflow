@@ -90,16 +90,16 @@ check "opencode-parallel-launch is executable" [ -x "$C/scripts/opencode-paralle
 check "opencode-parallel-routing is executable" [ -x "$C/scripts/opencode-parallel-routing" ]
 check "lib/model_routing.py installed" [ -f "$C/lib/model_routing.py" ]
 check "routing config created" [ -f "$R" ]
-check "routing config disabled by default" [ "$(value "$R" modelRouting enabled)" = false ]
+check "routing config enabled by default" [ "$(value "$R" modelRouting enabled)" = true ]
 check "routing strategy is first-available" [ "$(value "$R" modelRouting strategy)" = '"first-available"' ]
 check "routing fallback is inherit" [ "$(value "$R" modelRouting fallback)" = '"inherit"' ]
 check "routing preferred models keep exact order and variants" default_routing_prefs "$R"
 check "no model keys added to agents" all_agents_no_model "$C/opencode.json"
-check "install notes routing config created disabled" grep -q 'created model routing config (disabled by default)' "$H/install.out"
+check "install notes routing config created enabled" grep -q 'created model routing config (enabled by default)' "$H/install.out"
 install
 check "reinstall keeps one AGENTS.md section" [ "$(markers "$C/AGENTS.md")" = 1 ]
 check "reinstall kept the first backup" grep -qx 'existed=0' "$S/backup/INFO"
-check "reinstall keeps routing config disabled" [ "$(value "$R" modelRouting enabled)" = false ]
+check "reinstall keeps routing config enabled" [ "$(value "$R" modelRouting enabled)" = true ]
 check "reinstall keeps routing preferences without duplicates" default_routing_prefs "$R"
 check "reinstall adds no model keys to agents" all_agents_no_model "$C/opencode.json"
 uninstall
@@ -151,7 +151,7 @@ check "four-space indent kept" grep -q '^    "provider"' "$C/opencode.json"
 check "AGENTS.md keeps the user's rules first" [ "$(head -n 1 "$C/AGENTS.md")" = '# My rules' ]
 check "AGENTS.md has one workflow section" [ "$(markers "$C/AGENTS.md")" = 1 ]
 check "workflow files installed" installed_files_match "$C"
-check "routing config created disabled on upgrade" [ "$(value "$R" modelRouting enabled)" = false ]
+check "routing config created enabled on upgrade" [ "$(value "$R" modelRouting enabled)" = true ]
 check "upgrade keeps default routing preferences" default_routing_prefs "$R"
 check "no model keys added to workflow agents" workflow_agents_no_model "$C/opencode.json"
 check "reports the replaced orchestrator.md" grep -q 'replaced your agents/orchestrator.md' "$H/install.out"
@@ -221,7 +221,7 @@ done
 check "launch script installed under XDG" [ -x "$C/scripts/opencode-parallel-launch" ]
 check "routing script installed under XDG" [ -x "$C/scripts/opencode-parallel-routing" ]
 check "routing config created under XDG_CONFIG_HOME" [ -f "$R" ]
-check "routing config disabled under XDG_CONFIG_HOME" [ "$(value "$R" modelRouting enabled)" = false ]
+check "routing config enabled under XDG_CONFIG_HOME" [ "$(value "$R" modelRouting enabled)" = true ]
 check "routing preferences under XDG_CONFIG_HOME" default_routing_prefs "$R"
 check "no routing config under default ~/.config" [ ! -e "$H/.config/opencode-parallel-workflow/model-routing.json" ]
 uninstall

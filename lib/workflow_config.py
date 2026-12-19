@@ -253,7 +253,7 @@ def init_model_routing(config_file, package_file, enable=False, dry_run=False):
             config["modelRouting"]["enabled"] = True
             notes.append("created model routing config with routing enabled")
         else:
-            notes.append("created model routing config (disabled by default)")
+            notes.append("created model routing config (enabled by default)")
         text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
         json.loads(text)
         if not dry_run:
