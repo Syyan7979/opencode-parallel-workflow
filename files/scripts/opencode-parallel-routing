@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Diagnose subagent model routing without launching a session or running inference.
+
+    opencode-parallel-routing [--json] [--config PATH]
+
+Reports the configured preference order, each candidate's eligibility and
+reason, the selected model/variant, discovery status, and any fallback reason.
+Exit codes: 0 for a completed diagnostic (including disabled or fallback),
+1 for a malformed routing config, 2 for a usage error.
+"""
+import argparse
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load_routing_module():
+    module_path = HERE.parent / "lib" / "model_routing.py"
+    spec = importlib.util.spec_from_file_location(
+        "opencode_parallel_model_routing", str(module_path)
+    )
+    if spec is None or spec.loader is None:
+        print(
+            f"opencode-parallel-routing: cannot load routing module at {module_path}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _NoBinaryDiscovery:
+    def __init__(self, discovery_error_class, message):
+        self._error_class = discovery_error_class
+        self.message = message
+
+    def discover(self):
+        raise self._error_class(self.message)
+
+
+def _parser():
+    parser = argparse.ArgumentParser(
+        prog="opencode-parallel-routing",
+        description="Report configured subagent model routing and eligibility.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="emit a machine-readable JSON report",
+    )
+    parser.add_argument(
+        "--config",
+        metavar="PATH",
+        help="use this model-routing.json instead of the default location",
+    )
+    return parser
+
+
+def main(argv=None):
+    mr = _load_routing_module()
+    args = _parser().parse_args(argv)
+    config_path = Path(args.config) if args.config else None
+    try:
+        config = mr.load_config(config_path)
+    except mr.ConfigError as exc:
+        print(f"opencode-parallel-routing: {exc}", file=sys.stderr)
+        return 1
+
+    if not config.enabled:
+        resolution = mr.resolve_config(config, None)
+    else:
+        opencode_bin = mr.find_opencode_binary(
+            exclude=Path(__file__).resolve(), env=os.environ
+        )
+        if opencode_bin is None:
+            discovery = _NoBinaryDiscovery(
+                mr.DiscoveryError, "opencode executable not found in PATH"
+            )
+        else:
+            discovery = mr.OpenCodeDiscovery(opencode_bin, cwd=os.getcwd())
+        resolution = mr.resolve_config(config, discovery)
+
+    print(mr.format_report(resolution, as_json=args.as_json))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
