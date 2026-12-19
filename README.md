@@ -49,7 +49,72 @@ A call refused while one of the orchestrator's children is running is held until
 
 It also shortens a subagent's search result over 30,000 characters and says how to see the rest, so one broad search cannot fill a subagent's context.
 
-No agent pins a model. Every agent uses the model you pick in OpenCode.
+By default no agent pins a model. Every agent uses the model you pick in OpenCode. With the optional model routing described below enabled and OpenCode launched through the workflow launcher, the five subagents use one resolved shared model, while the Orchestrator keeps the model and reasoning variant you select in OpenCode.
+
+## Subagent model routing
+
+Model routing is optional, off by default, and deterministic. When it is on, Explore, General, Implementer, Reviewer and Scribe share one resolved model chosen before launch from a preference list. The Orchestrator keeps whichever model and reasoning variant you select in OpenCode, the Build agent and all other agents are untouched, and delegation, worktrees and permissions do not change. There is no role-specific model selection, no runtime switching, no LLM-based routing and no task classification.
+
+Existing installs behave as in 1.3.5 unless routing is enabled. The installer creates a workflow-owned config at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json` with routing disabled. Reinstalling or upgrading keeps an existing routing config and never overwrites your preferences. Uninstall restores the OpenCode config directory backup as before and leaves the routing config file in place; delete that file if you do not want it kept.
+
+The suggested default preference order, using identifiers checked on OpenCode 2.6.4, is:
+
+1. `opencode-go/deepseek-v4.1-flash` — DeepSeek V4.1 Flash 1214, variant `high` (catalog name `DeepSeek V4.1 Flash 1214`; exposed variants low/high/max).
+2. `openai/gpt-6-luna-fast` — GPT-6 Luna Fast, variant `high` (exposed variants none/low/medium/high/xhigh/max).
+3. Fallback: native inheritance (`"fallback": "inherit"`), where the subagents use OpenCode's normal effective model.
+
+The config schema:
+
+```json
+{
+  "modelRouting": {
+    "enabled": false,
+    "strategy": "first-available",
+    "preferredModels": [
+      { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
+      { "model": "openai/gpt-6-luna-fast", "variant": "high" }
+    ],
+    "fallback": "inherit"
+  }
+}
+```
+
+Enable it by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry, is `high` when omitted, and when specified must match an exposed variant. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
+
+Launch OpenCode through the workflow launcher:
+
+```sh
+~/.config/opencode/scripts/opencode-parallel-launch [normal opencode args...]
+```
+
+It forwards all arguments unchanged and execs the real `opencode` binary (skipping itself if PATH resolves to the launcher). On each launch, when routing is enabled, the resolver discovers effective OpenCode models with a private temporary `opencode serve` and its `/api/model` and `/api/provider` APIs. No inference requests or paid API checks are made and no network quota is checked; the model catalog is fetched with discovery disabled. The resolver checks exact model presence, model and provider availability and disabled state, and exact variant support, then chooses the first eligible candidate.
+
+Routing is applied only to that process through an `OPENCODE_CONFIG_CONTENT` overlay containing `agents.{explore,general,implementer,reviewer,scribe}.model` in object form (`{providerID, model, variant}`). The overlay merges with any existing `OPENCODE_CONFIG_CONTENT` and preserves unrelated settings. It never modifies your global `opencode.json`, project files or agent prompts. When fallback or inheritance applies, the environment is left untouched. Simultaneous launches are independent, and the working directory, environment, terminal, exit status and signals are preserved; there are no persistent workflow model overrides. If an existing `OPENCODE_CONFIG_CONTENT` is malformed, the launcher warns and starts with the original environment unchanged, adding no routing overlay. If discovery fails or returns insufficient information, the launcher fails safely to native inheritance with a diagnostic and injects no invalid model reference.
+
+Eligibility is based on effective discovery evidence: the model appears in the effective model list, is enabled, its provider is available, the requested variant is supported, and it is not disabled. Catalog presence, presence in the effective list, authenticated providers, actual execution and remaining subscription quota are different things; the resolver does not run paid inference to prove a model is executable or has quota. A model in the catalog or effective list does not guarantee execution or remaining quota. Routing never silently downgrades High to another variant, substitutes another model from the same provider, or switches providers during an active session because of rate limits, quota, network or inference errors.
+
+To inspect routing without launching OpenCode:
+
+```sh
+~/.config/opencode/scripts/opencode-parallel-routing [--json] [--config PATH]
+```
+
+It reports the configured preference order, each candidate's eligibility and reason, the selected model, the requested variant, discovery and model counts, and any fallback reason, without exposing secrets. It exits 0 for a completed diagnostic (including disabled routing or fallback), 1 for a malformed config and 2 for a usage error.
+
+### Session continuity
+
+Existing Implementer and Reviewer sessions are still reused by the workflow; no replacement sessions are created to change models. OpenCode 2.6.4 stores each child subagent session's own `agent` and `model` (including variant) when the session is created. Continuing an existing session or child keeps its stored model and variant where OpenCode supports it rather than re-reading the current agent config. If a stored model is unavailable, OpenCode reports a model-unavailable error instead of silently falling back; if a session has no stored model, continuation reads the current effective agent config and model. Changing preferred models affects new launches and new child sessions, not already-stored session models.
+
+### Model routing troubleshooting
+
+- Routing is disabled by default; if you never set `"enabled": true` or passed `--enable-model-routing`, nothing changes.
+- Run `opencode-parallel-routing` to see the configured order, each candidate's eligibility or reason, the selected model and variant, discovery counts, and the fallback reason.
+- If discovery is unavailable, for example on an older OpenCode version, the launcher falls back safely to native inheritance with a diagnostic. The discovery flow has been verified on OpenCode 2.6.4.
+- A malformed config gives an actionable error and exit status 1; fix the config file or the path passed to `--config PATH`.
+- If `OPENCODE_CONFIG_CONTENT` is already set but malformed, the launcher warns and launches with your original environment unchanged, without a routing overlay.
+- A model can be present in discovery but still not executable or out of quota; routing does not check paid inference or remaining subscription quota, and it does not switch models or providers mid-session on rate limit, quota or network errors.
+- To turn routing off, set `"enabled": false` in the routing config. To remove the routing config, delete `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`.
+- Upgrades preserve your routing preferences. Uninstall restores the OpenCode config directory backup and leaves the routing config file in place; delete that file if you do not want it kept.
 
 ## Requirements
 
@@ -59,20 +124,23 @@ No agent pins a model. Every agent uses the model you pick in OpenCode.
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.3.5.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.4.0.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.3.5.zip
+unzip opencode-parallel-workflow-v1.4.0.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```
 
-The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. Then restart OpenCode (`opencode service restart` if the background service is running).
+The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. Pass `--enable-model-routing` to write the routing config with routing enabled. Then restart OpenCode (`opencode service restart` if the background service is running).
+
+Upgrading from 1.3.5: run the new `install.sh`. The installer keeps the existing backup and preserves any existing routing config.
 
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
-- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
+- **Creates the routing config** at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, with routing disabled by default; `--enable-model-routing` sets `"enabled": true`. An existing routing config is preserved on reinstall or upgrade. Uninstall leaves this file in place.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
   - sets `default_agent` to `orchestrator`
@@ -80,7 +148,7 @@ What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`)
   - stops `build`, `general` and `explore` from starting subagents, and stops `explore` from editing files
   - lets the orchestrator ask you questions through OpenCode's question tool, and stops `general` and `explore` from asking you directly, so only the orchestrator asks you anything
 
-  Your providers, models, MCP servers, plugins and other agents stay as they are. Agents written in the older `agent` format get the new rules in that same format. Comments in a `.jsonc` file are not kept in the edited file; the original is in the backup.
+  Your existing `opencode.json` provider, model, agent, plugin, MCP and permission settings stay as they are; no agent model keys are written into it. Agents written in the older `agent` format get the new rules in that same format. Comments in a `.jsonc` file are not kept in the edited file; the original is in the backup.
 
 ## Uninstall
 
@@ -88,7 +156,7 @@ What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`)
 ~/.local/share/opencode-parallel-workflow/uninstall.sh
 ```
 
-This restores the backup, so your config is exactly what it was before the first install. The config as it is at uninstall time, including anything you changed after installing, is moved to `~/.local/share/opencode-parallel-workflow/config-before-uninstall-DATE/`, not deleted. Restart OpenCode afterwards.
+This restores the backup, so your config is exactly what it was before the first install. The config as it is at uninstall time, including anything you changed after installing, is moved to `~/.local/share/opencode-parallel-workflow/config-before-uninstall-DATE/`, not deleted. The routing config at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json` is left in place; delete it if you do not want it kept. Restart OpenCode afterwards.
 
 ## Tests
 
@@ -100,11 +168,21 @@ This restores the backup, so your config is exactly what it was before the first
 - a symlinked config directory
 - a custom `XDG_CONFIG_HOME`
 - a config file that cannot be parsed
+- routing config creation with routing disabled by default
+- enabling routing with `--enable-model-routing`
+- preserving an existing routing config on reinstall and upgrade
+- leaving the routing config in place on uninstall
 
 It never touches your real config.
 
 ```sh
 tests/install-test.sh
+```
+
+Unit tests for model routing live in `tests/test_model_routing.py`:
+
+```sh
+python3 -I tests/test_model_routing.py
 ```
 
 ## License
