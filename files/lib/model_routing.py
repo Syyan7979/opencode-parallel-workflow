@@ -783,6 +783,67 @@ class _RetryStartup(Exception):
     pass
 
 
+def _parse_expected_models_output(output: str) -> frozenset:
+    """Parse plain `provider/model` lines from `opencode models --standalone`."""
+    if not isinstance(output, str):
+        raise DiscoveryError("opencode models output was not text")
+    keys = set()
+    for index, raw_line in enumerate(output.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if any(ch.isspace() for ch in line) or line.count("/") != 1:
+            raise DiscoveryError(
+                f"malformed line {index} from opencode models --standalone"
+            )
+        provider_id, model_id = line.split("/", 1)
+        if not provider_id or not model_id:
+            raise DiscoveryError(
+                f"malformed line {index} from opencode models --standalone"
+            )
+        keys.add(line)
+    if not keys:
+        raise DiscoveryError(
+            "opencode models --standalone returned an empty model list"
+        )
+    return frozenset(keys)
+
+
+class _SettledCatalogTracker:
+    """Accept a catalog only after it matches the settled expected model set."""
+
+    def __init__(self, expected_keys: Sequence[str], required_stable: int = 3) -> None:
+        self.expected_keys = frozenset(expected_keys)
+        self.required_stable = max(1, int(required_stable))
+        self._snapshot: Any = None
+        self._stable_count = 0
+
+    def reset(self) -> None:
+        self._snapshot = None
+        self._stable_count = 0
+
+    def observe(
+        self,
+        models: Optional[Sequence[ModelInfo]],
+        providers: Optional[Sequence[ProviderInfo]],
+    ) -> Optional[ModelCatalog]:
+        if not models or not providers:
+            self.reset()
+            return None
+        if frozenset(model.key for model in models) != self.expected_keys:
+            self.reset()
+            return None
+        snapshot = _catalog_snapshot(models, providers)
+        if snapshot == self._snapshot:
+            self._stable_count += 1
+        else:
+            self._snapshot = snapshot
+            self._stable_count = 1
+        if self._stable_count >= self.required_stable:
+            return ModelCatalog(models=list(models), providers=list(providers))
+        return None
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -797,7 +858,7 @@ class OpenCodeDiscovery:
         self,
         opencode_bin: str,
         cwd: Optional[str] = None,
-        timeout: float = 20.0,
+        timeout: float = 30.0,
     ) -> None:
         self.opencode_bin = str(opencode_bin)
         self.cwd = cwd
@@ -805,12 +866,13 @@ class OpenCodeDiscovery:
 
     def discover(self) -> ModelCatalog:
         deadline = time.monotonic() + max(self.timeout, 0.1)
+        expected_keys = self._expected_model_keys(deadline)
         last_retry: Optional[str] = None
         for _attempt in range(3):
             if time.monotonic() >= deadline:
                 break
             try:
-                return self._discover_once(deadline)
+                return self._discover_once(deadline, expected_keys)
             except _RetryStartup as exc:
                 last_retry = str(exc)
                 time.sleep(0.05)
@@ -820,7 +882,54 @@ class OpenCodeDiscovery:
             )
         raise DiscoveryError("timed out discovering models from private OpenCode server")
 
-    def _discover_once(self, deadline: float) -> ModelCatalog:
+    def _expected_model_keys(self, deadline: float) -> frozenset:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DiscoveryError(
+                "timed out before reading effective model list from opencode models"
+            )
+        env = os.environ.copy()
+        # Keep any pre-existing OPENCODE_CONFIG_CONTENT untouched.
+        env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
+        cmd = [self.opencode_bin, "models", "--standalone"]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=self.cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise DiscoveryError(
+                f"cannot run opencode models for effective model list: {exc}"
+            ) from exc
+        try:
+            stdout, _stderr = proc.communicate(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            self._terminate(proc)
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except OSError:
+                pass
+            raise DiscoveryError(
+                "timed out waiting for opencode models --standalone to return "
+                "the effective model list"
+            )
+        if proc.returncode != 0:
+            raise DiscoveryError(
+                "opencode models --standalone failed with exit status "
+                f"{proc.returncode}"
+            )
+        return _parse_expected_models_output(stdout or "")
+
+    def _discover_once(
+        self, deadline: float, expected_keys: frozenset
+    ) -> ModelCatalog:
         port = _free_port()
         password = secrets.token_urlsafe(32)
         env = os.environ.copy()
@@ -880,8 +989,7 @@ class OpenCodeDiscovery:
                     "timed out waiting for private OpenCode server to start"
                 )
 
-            stable_snapshot: Any = None
-            stable_count = 0
+            tracker = _SettledCatalogTracker(expected_keys, required_stable=3)
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise _RetryStartup(
@@ -903,21 +1011,15 @@ class OpenCodeDiscovery:
                     models = _parse_models_payload(model_payload)
                 if provider_status == 200:
                     providers = _parse_providers_payload(provider_payload)
-                if models is not None and providers is not None and models:
-                    snapshot = _catalog_snapshot(models, providers)
-                    if snapshot == stable_snapshot:
-                        stable_count += 1
-                    else:
-                        stable_snapshot = snapshot
-                        stable_count = 1
-                    if stable_count >= 3:
-                        return ModelCatalog(models=models, providers=providers)
+                if models is None or providers is None:
+                    tracker.reset()
                 else:
-                    stable_snapshot = None
-                    stable_count = 0
+                    accepted = tracker.observe(models, providers)
+                    if accepted is not None:
+                        return accepted
                 time.sleep(0.1)
             raise DiscoveryError(
-                "timed out waiting for stable model catalog from private OpenCode server"
+                "timed out waiting for settled model catalog from private OpenCode server"
             )
         finally:
             self._terminate(proc)

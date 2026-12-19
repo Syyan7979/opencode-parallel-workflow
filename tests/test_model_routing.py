@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE_PATH = ROOT / "files" / "lib" / "model_routing.py"
@@ -174,6 +175,12 @@ def write_fake_opencode(bin_dir, name="opencode"):
                 args = sys.argv[1:]
                 if args and args[0] == "serve":
                     return serve(args[1:])
+                if args and args[0] == "models":
+                    if args[1:] != ["--standalone"]:
+                        print("expected models --standalone", file=sys.stderr)
+                        return 2
+                    sys.stdout.write("opencode-go/deepseek-v4.1-flash\\n")
+                    return 0
                 out = os.environ.get("FAKE_OPENCODE_OUT")
                 if out:
                     data = {
@@ -213,6 +220,9 @@ def write_failing_serve_opencode(bin_dir):
 
             def main():
                 args = sys.argv[1:]
+                if args and args[0] == "models":
+                    sys.stdout.write("opencode-go/deepseek-v4.1-flash\\n")
+                    return 0
                 if args and args[0] == "serve":
                     return 1
                 out = os.environ.get("FAKE_OPENCODE_OUT")
@@ -236,6 +246,142 @@ def write_failing_serve_opencode(bin_dir):
     )
     os.chmod(script, 0o755)
     return script
+
+
+def write_sequence_opencode(bin_dir, config):
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    config_path = bin_dir / "sequence_config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    script = bin_dir / "opencode"
+    script.write_text(
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import http.server
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            HERE = Path(__file__).resolve().parent
+            CFG = json.loads(
+                (HERE / "sequence_config.json").read_text(encoding="utf-8")
+            )
+
+            def record_models(args):
+                out = CFG.get("record_models")
+                if not out:
+                    return
+                with open(out, "w", encoding="utf-8") as handle:
+                    json.dump(
+                        {
+                            "argv": args,
+                            "cwd": os.getcwd(),
+                            "env": {
+                                "OPENCODE_CONFIG_CONTENT": os.environ.get(
+                                    "OPENCODE_CONFIG_CONTENT"
+                                ),
+                                "OPENCODE_DISABLE_MODELS_FETCH": os.environ.get(
+                                    "OPENCODE_DISABLE_MODELS_FETCH"
+                                ),
+                            },
+                        },
+                        handle,
+                    )
+
+            def serve(args):
+                host = "127.0.0.1"
+                port = 0
+                i = 0
+                while i < len(args):
+                    if args[i] == "--hostname" and i + 1 < len(args):
+                        host = args[i + 1]
+                        i += 2
+                    elif args[i] == "--port" and i + 1 < len(args):
+                        port = int(args[i + 1])
+                        i += 2
+                    else:
+                        i += 1
+                state = {"polls": 0, "phase": "early"}
+                switch_after = int(CFG.get("switch_after", 6))
+
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    def send_json(self, body):
+                        raw = json.dumps(body).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+
+                    def do_GET(self):
+                        if self.path == "/api/info":
+                            self.send_json({"ok": True})
+                        elif self.path == "/api/model":
+                            state["polls"] += 1
+                            if state["polls"] <= switch_after:
+                                state["phase"] = "early"
+                            else:
+                                state["phase"] = "settled"
+                            phase = state["phase"]
+                            self.send_json({
+                                "location": {"directory": "/tmp"},
+                                "data": CFG.get(phase + "_models", []),
+                            })
+                        elif self.path == "/api/provider":
+                            phase = state["phase"]
+                            self.send_json({
+                                "location": {"directory": "/tmp"},
+                                "data": CFG.get(phase + "_providers", []),
+                            })
+                        else:
+                            self.send_response(404)
+                            self.end_headers()
+
+                    def log_message(self, *args):
+                        pass
+
+                server = http.server.HTTPServer((host, port), Handler)
+                try:
+                    server.serve_forever()
+                finally:
+                    server.server_close()
+                return 0
+
+            def main():
+                args = sys.argv[1:]
+                if args and args[0] == "models":
+                    record_models(args)
+                    output = CFG.get("cli_output", "")
+                    if output:
+                        sys.stdout.write(output)
+                    return int(CFG.get("cli_exit", 0))
+                if args and args[0] == "serve":
+                    return serve(args[1:])
+                return 0
+
+            if __name__ == "__main__":
+                sys.exit(main())
+            """
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(script, 0o755)
+    return script
+
+
+def model_entry(provider_id, model_id, variants=("low", "high"), enabled=True, status="ready"):
+    return {
+        "providerID": provider_id,
+        "id": model_id,
+        "enabled": enabled,
+        "status": status,
+        "variants": [{"id": variant} for variant in variants],
+    }
+
+
+def provider_entry(provider_id, activation="enabled"):
+    return {"id": provider_id, "activation": activation}
 
 
 def base_script_env(bin_dir, home):
@@ -1386,7 +1532,208 @@ class ScriptBehaviorTests(unittest.TestCase):
         self.assertEqual(cat.providers[0].activation, "enabled")
 
 
+class DiscoverySettlementTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._temp.name)
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+    def settled_catalogs(self):
+        early_models = [
+            model_entry("openai", f"gpt-early-{i}") for i in range(18)
+        ] + [
+            model_entry("opencode", f"free-early-{i}") for i in range(90)
+        ]
+        settled_models = (
+            [model_entry("openai", f"gpt-settled-{i}") for i in range(18)]
+            + [model_entry("opencode", f"free-settled-{i}") for i in range(10)]
+            + [model_entry("opencode-go", f"go-model-{i}") for i in range(29)]
+            + [
+                model_entry(
+                    "opencode-go",
+                    "deepseek-v4.1-flash",
+                    variants=("low", "high", "max"),
+                )
+            ]
+        )
+        cli_output = "".join(
+            f"{entry['providerID']}/{entry['id']}\n" for entry in settled_models
+        )
+        return early_models, settled_models, cli_output
+
+    def test_early_stable_subset_is_not_accepted_before_settled_catalog(self):
+        early_models, settled_models, cli_output = self.settled_catalogs()
+        self.assertEqual(len(early_models), 108)
+        self.assertEqual(len(settled_models), 58)
+        bin_dir = self.tmp / "bin"
+        write_sequence_opencode(
+            bin_dir,
+            {
+                "cli_output": cli_output,
+                "switch_after": 6,
+                "early_models": early_models,
+                "early_providers": [
+                    provider_entry("openai", "auto"),
+                    provider_entry("opencode", "enabled"),
+                ],
+                "settled_models": settled_models,
+                "settled_providers": [
+                    provider_entry("openai", "auto"),
+                    provider_entry("opencode", "enabled"),
+                    provider_entry("opencode-go", "enabled"),
+                ],
+            },
+        )
+        cat = mr.OpenCodeDiscovery(str(bin_dir / "opencode"), timeout=10).discover()
+        self.assertEqual(len(cat.models), 58)
+        keys = {model.key for model in cat.models}
+        self.assertEqual(
+            keys, {f"{entry['providerID']}/{entry['id']}" for entry in settled_models}
+        )
+        self.assertIn(DEEPSEEK_MODEL, keys)
+        deepseek = next(model for model in cat.models if model.key == DEEPSEEK_MODEL)
+        self.assertEqual(tuple(deepseek.variants), ("low", "high", "max"))
+        self.assertEqual(
+            {provider.id for provider in cat.providers},
+            {"openai", "opencode", "opencode-go"},
+        )
+
+    def test_mismatched_expected_model_set_is_never_accepted(self):
+        bin_dir = self.tmp / "bin"
+        write_sequence_opencode(
+            bin_dir,
+            {
+                "cli_output": (
+                    "opencode-go/deepseek-v4.1-flash\n"
+                    "openai/gpt-6-luna-fast\n"
+                ),
+                "switch_after": 0,
+                "early_models": [],
+                "early_providers": [],
+                "settled_models": [
+                    model_entry(
+                        "opencode-go",
+                        "deepseek-v4.1-flash",
+                        variants=("low", "high", "max"),
+                    )
+                ],
+                "settled_providers": [provider_entry("opencode-go", "enabled")],
+            },
+        )
+        discovery = mr.OpenCodeDiscovery(str(bin_dir / "opencode"), timeout=1.0)
+        with self.assertRaises(mr.DiscoveryError) as ctx:
+            discovery.discover()
+        self.assertIn("timed out", str(ctx.exception))
+        self.assertIn("settled", str(ctx.exception))
+
+    def test_cli_failure_empty_and_malformed_output_raise_discovery_error(self):
+        cases = [
+            ({"cli_exit": 3, "cli_output": ""}, "exit status 3"),
+            ({"cli_output": " \n\t\n"}, "empty model list"),
+            ({"cli_output": "not a model\n"}, "malformed line 1"),
+        ]
+        for index, (overrides, expected) in enumerate(cases):
+            config = {
+                "cli_output": "",
+                "switch_after": 0,
+                "early_models": [],
+                "early_providers": [],
+                "settled_models": [],
+                "settled_providers": [],
+            }
+            config.update(overrides)
+            bin_dir = self.tmp / f"bin-{index}"
+            write_sequence_opencode(bin_dir, config)
+            discovery = mr.OpenCodeDiscovery(
+                str(bin_dir / "opencode"), timeout=5
+            )
+            with self.subTest(expected=expected):
+                with self.assertRaises(mr.DiscoveryError) as ctx:
+                    discovery.discover()
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_models_command_receives_preserved_env_and_cwd(self):
+        _early, settled_models, cli_output = self.settled_catalogs()
+        bin_dir = self.tmp / "bin"
+        record_path = self.tmp / "models-record.json"
+        write_sequence_opencode(
+            bin_dir,
+            {
+                "cli_output": cli_output,
+                "record_models": str(record_path),
+                "switch_after": 6,
+                "early_models": [model_entry("openai", "early-only")],
+                "early_providers": [provider_entry("openai", "auto")],
+                "settled_models": settled_models,
+                "settled_providers": [
+                    provider_entry("openai", "auto"),
+                    provider_entry("opencode", "enabled"),
+                    provider_entry("opencode-go", "enabled"),
+                ],
+            },
+        )
+        workdir = self.tmp / "work"
+        workdir.mkdir()
+        with mock.patch.dict(
+            os.environ,
+            {
+                "OPENCODE_CONFIG_CONTENT": '{"theme":"keep"}',
+                "OPENCODE_DISABLE_MODELS_FETCH": "0",
+            },
+            clear=False,
+        ):
+            cat = mr.OpenCodeDiscovery(
+                str(bin_dir / "opencode"), cwd=str(workdir), timeout=10
+            ).discover()
+        self.assertEqual(len(cat.models), 58)
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["argv"], ["models", "--standalone"])
+        self.assertEqual(record["cwd"], str(workdir))
+        self.assertEqual(
+            record["env"]["OPENCODE_CONFIG_CONTENT"], '{"theme":"keep"}'
+        )
+        self.assertEqual(record["env"]["OPENCODE_DISABLE_MODELS_FETCH"], "1")
+
+    def test_settled_tracker_requires_expected_keys_providers_and_stability(self):
+        early = [mr.ModelInfo("opencode", "early", variants=("low",))]
+        tracker = mr._SettledCatalogTracker({DEEPSEEK.key}, required_stable=3)
+        for _ in range(5):
+            self.assertIsNone(
+                tracker.observe(early, [mr.ProviderInfo("opencode", "enabled")])
+            )
+        self.assertIsNone(tracker.observe([DEEPSEEK], [PROVIDER_DEEPSEEK]))
+        self.assertIsNone(tracker.observe([DEEPSEEK], []))
+        self.assertIsNone(tracker.observe([DEEPSEEK], [PROVIDER_DEEPSEEK]))
+        self.assertIsNone(tracker.observe([DEEPSEEK], [PROVIDER_DEEPSEEK]))
+        self.assertIsNone(
+            tracker.observe(
+                [DEEPSEEK], [mr.ProviderInfo("opencode-go", "disabled")]
+            )
+        )
+        for _ in range(2):
+            self.assertIsNone(tracker.observe([DEEPSEEK], [PROVIDER_DEEPSEEK]))
+        accepted = tracker.observe([DEEPSEEK], [PROVIDER_DEEPSEEK])
+        self.assertIsNotNone(accepted)
+        self.assertEqual([model.key for model in accepted.models], [DEEPSEEK.key])
+        self.assertEqual([provider.id for provider in accepted.providers], ["opencode-go"])
+
+
 class DiscoveryParserTests(unittest.TestCase):
+    def test_expected_models_output_parsing(self):
+        keys = mr._parse_expected_models_output(
+            "\n opencode-go/deepseek-v4.1-flash \r\nopenai/gpt-6-luna-fast\n\n"
+        )
+        self.assertEqual(
+            keys,
+            {"opencode-go/deepseek-v4.1-flash", "openai/gpt-6-luna-fast"},
+        )
+        for malformed in ("", " \n\t\n", "not-a-model\n", "a/b/c\n", "a/ \n", "a b/c\n"):
+            with self.subTest(output=malformed):
+                with self.assertRaises(mr.DiscoveryError):
+                    mr._parse_expected_models_output(malformed)
+
     def test_malformed_payloads_raise_discovery_error(self):
         with self.assertRaises(mr.DiscoveryError):
             mr._parse_models_payload({"data": "not a list"})
