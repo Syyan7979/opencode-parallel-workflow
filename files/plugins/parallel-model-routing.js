@@ -36,6 +36,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { isCreditExhaustion, nextCandidate } from "../lib/quota-failure.mjs"
 
 const CONFIG_PATH = path.join(
   process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || os.homedir(), ".config"),
@@ -179,6 +180,12 @@ export default {
     }
 
     const state = { preferences: { ok: false, reason: "not resolved" }, model: null }
+    const failures = new Map()
+    const blockedProviders = new Map()
+    const cooldownTimers = new Map()
+    const controller = new AbortController()
+    let rerouteTimer
+    const cooldownMs = 30 * 60 * 1000
     let reloading = false
 
     // One resolution pass: fresh config file read plus fresh model list.
@@ -191,7 +198,12 @@ export default {
         return
       }
       try {
-        const resolved = await resolveModel(ctx, state.preferences)
+        const entries = state.preferences.entries.filter((entry) => {
+          const until = blockedProviders.get(entry.providerID) ?? 0
+          if (until <= Date.now()) blockedProviders.delete(entry.providerID)
+          return until <= Date.now()
+        })
+        const resolved = await resolveModel(ctx, { ...state.preferences, entries })
         const changed = refOf(state.model) !== refOf(resolved.model)
         state.model = resolved.model
         if (announce || changed) {
@@ -233,7 +245,7 @@ export default {
       return
     }
 
-    ctx.agent.transform((editor) => {
+    await ctx.agent.transform((editor) => {
       const model = state.model
       for (const agentId of SUBAGENTS) {
         try {
@@ -254,22 +266,104 @@ export default {
       log(`initial agent reload failed (${error.message}); transform stays registered`)
     }
 
+    // Observe candidate failures during retry classification; only the later
+    // terminal execution event makes them actionable.
+    if (ctx.session?.hook && ctx.tool?.hook && ctx.session?.get && ctx.session?.switchModel) {
+      await ctx.session.hook("retry", (event) => {
+        if (!state.preferences.ok || !Array.isArray(state.preferences.entries) ||
+            !SUBAGENTS.includes(event.agent) || !isCreditExhaustion(event.error)) return
+        if (!state.preferences.entries.some((p) => p.providerID === event.model?.providerID && p.modelID === event.model?.id)) return
+        let release
+        const terminal = new Promise((resolve) => { release = resolve })
+        const previous = failures.get(event.sessionID)
+        if (previous) previous.release(false)
+        failures.set(event.sessionID, { model: event.model, terminal, release, confirmed: false })
+        if (failures.size > 2000) {
+          const oldest = failures.keys().next().value
+          failures.get(oldest).release(false)
+          failures.delete(oldest)
+        }
+      })
+      await ctx.tool.hook("execute.before", async (call) => {
+        if (call.agent !== "orchestrator" || call.tool !== "subagent" || !call.input?.sessionID) return
+        const id = call.input.sessionID
+        const failure = failures.get(id)
+        if (!failure) return
+        if (!state.preferences.ok) {
+          failure.release(false)
+          failures.delete(id)
+          return
+        }
+        if (failure.claimed) throw new Error("Quota recovery for this child was already requested; do not repeat it.")
+        failure.claimed = true
+        try {
+          let timer
+          const confirmed = await Promise.race([
+            failure.terminal,
+            new Promise((resolve) => { timer = setTimeout(() => resolve(false), 3000) }),
+          ])
+          clearTimeout(timer)
+          if (!confirmed) throw new Error("Quota recovery is not confirmed; do not resume this child yet.")
+          const session = unwrapDataEnvelope(await ctx.session.get({ sessionID: id }))
+          if (session?.parentID !== call.sessionID || !SUBAGENTS.includes(session.agent)) {
+            throw new Error("Quota recovery refused: child session ownership could not be confirmed.")
+          }
+          const models = unwrapDataEnvelope(await ctx.model.list())
+          const fallback = nextCandidate(state.preferences.entries, models, failure.model)
+          if (!fallback) throw new Error("Quota recovery failed: no eligible alternate provider is configured.")
+          await ctx.session.switchModel({ sessionID: id, model: fallback })
+          const updated = unwrapDataEnvelope(await ctx.session.get({ sessionID: id }))
+          if (updated?.model?.providerID !== fallback.providerID || updated?.model?.id !== fallback.id ||
+              (fallback.variant !== undefined && updated?.model?.variant !== fallback.variant)) {
+            throw new Error("Quota recovery failed: the child model switch could not be verified.")
+          }
+          log(`quota recovery selected ${refOf(fallback)} for child ${id}`)
+        } catch (error) {
+          failure.claimed = false
+          throw error
+        }
+      })
+    }
+
     // Keep the chain dynamic between reloads: re-resolve when the model or
     // provider landscape changes, and reload agents only when the resolved
     // model actually changed. Bursts are debounced into one pass.
     try {
-      const stream = ctx.event?.subscribe?.({ types: ["model.updated", "provider.updated"] })
+      const stream = ctx.event?.subscribe?.({ types: ["model.updated", "provider.updated", "session.execution.failed", "session.execution.succeeded", "session.execution.interrupted"], signal: controller.signal })
       if (stream?.[Symbol.asyncIterator]) {
         let rerouteQueued = false
         ;(async () => {
           try {
-            for await (const _event of stream) {
+            for await (const event of stream) {
+              if (event.type.startsWith("session.execution.")) {
+                const failure = failures.get(event.data?.sessionID)
+                if (!failure) continue
+                if (event.type === "session.execution.failed" && isCreditExhaustion(event.data?.error)) {
+                  failure.confirmed = true
+                  blockedProviders.set(failure.model.providerID, Date.now() + cooldownMs)
+                  clearTimeout(cooldownTimers.get(failure.model.providerID))
+                  const timer = setTimeout(() => {
+                    blockedProviders.delete(failure.model.providerID)
+                    cooldownTimers.delete(failure.model.providerID)
+                    rerouteAndReload("credit cooldown expired").catch(() => {})
+                  }, cooldownMs)
+                  timer.unref?.()
+                  cooldownTimers.set(failure.model.providerID, timer)
+                  failure.release(true)
+                  rerouteAndReload("credit exhaustion").catch(() => {})
+                } else {
+                  failures.delete(event.data.sessionID)
+                  failure.release(false)
+                }
+                continue
+              }
               if (rerouteQueued) continue
               rerouteQueued = true
-              setTimeout(() => {
+              rerouteTimer = setTimeout(() => {
                 rerouteQueued = false
                 rerouteAndReload("model/provider update").catch(() => {})
               }, REROUTE_DEBOUNCE_MS)
+              rerouteTimer.unref?.()
             }
           } catch {
             // Event stream ended or failed; reload-driven re-resolution still
@@ -279,6 +373,12 @@ export default {
       }
     } catch {
       // Event subscription unavailable; reload-driven re-resolution still applies.
+    }
+    return () => {
+      controller.abort()
+      clearTimeout(rerouteTimer)
+      for (const timer of cooldownTimers.values()) clearTimeout(timer)
+      for (const failure of failures.values()) failure.release(false)
     }
   },
 }

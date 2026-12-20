@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2 (2026-12-20)
+
+- Added conservative subagent credit-exhaustion recovery. A terminal, explicitly recognized credit failure temporarily skips that provider in the affected server location for 30 minutes. On an orchestrator follow-up to the same child, the plugin verifies ownership and switches that child to the next eligible configured provider. The orchestrator handles the error and decides whether to resume; the plugin never launches a competing retry.
+- This is not general runtime failover. Generic rate limits, context overflow and unrecognized errors do not trigger it. The cooldown is in memory per server location and resets on reload; no quota check is performed and fallback availability is not guaranteed. The catalog-only routing diagnostic does not report runtime cooldowns. Fallback providers may charge.
+- Added isolated unit and OpenCode integration tests, including the existing subagent guard and a local mock 402 provider; no paid inference is used.
+
 ## 1.4.1 (2026-12-20)
 
 - Fixed: model routing is no longer limited to processes started through `scripts/opencode-parallel-launch`. A new server plugin, `plugins/parallel-model-routing.js`, applies the resolved model inside every OpenCode server, so all sessions — including plain `opencode` and the shared background `serve --service` server — route the five subagents by default without an environment overlay or static config pins. The plugin applies the model only to Explore, General, Implementer, Reviewer and Scribe; the Orchestrator keeps the model and reasoning variant you select in OpenCode, and the Build agent and all other agents are untouched.

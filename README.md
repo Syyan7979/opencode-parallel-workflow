@@ -83,6 +83,10 @@ The config schema:
 
 Routing is on by default for new installs; enable an existing disabled config by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry; when specified it must exactly match an exposed model variant, and when omitted no explicit variant is requested (the model's/OpenCode's default handling applies). The recommended default entries above set `"variant": "high"` explicitly. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1; the server plugin is a no-op (native inheritance) when the config is missing, malformed or disabled. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
 
+If a configured subagent model finishes with an explicitly recognized credit-exhaustion error, the server plugin temporarily skips that provider for 30 minutes in that server location and routes newly selected agents to the next eligible provider. The orchestrator can then resume the same failed child; immediately before that follow-up, the plugin switches the child to the next eligible configured provider. The parent receives the original error and later the resumed result; the plugin does not itself start a parallel retry. If no alternate is eligible or the child ownership or switch cannot be verified, the follow-up fails rather than silently resuming with the exhausted model.
+
+This is conservative, not a general runtime failover: generic rate limits, context limits, unrecognized billing errors, and transient outages do not trigger it. The 30-minute cooldown is in memory per server location; server/plugin reloads or a different server or location start fresh. It does not inspect account balances or guarantee that the fallback can actually execute. The orchestrator is a model and may not choose to resume the child; inspect work and avoid repeating uncertain side effects. The `opencode-parallel-routing` CLI independently reports catalog-based selection and does **not** report the server's temporary cooldown. Switching providers can incur charges.
+
 Launching through the workflow launcher also applies the same routing to that process through a process-scoped overlay:
 
 ```sh
@@ -93,7 +97,7 @@ On each launch, when routing is enabled, the resolver reads the settled effectiv
 
 Routing is applied only to that process through an `OPENCODE_CONFIG_CONTENT` overlay containing `agents.{explore,general,implementer,reviewer,scribe}.model` in object form (`{providerID, model, variant}`). The overlay merges with any existing `OPENCODE_CONFIG_CONTENT` and preserves unrelated settings. It never modifies your global `opencode.json`, project files or agent prompts. The launcher then execs the real `opencode` binary (skipping itself if PATH resolves to the launcher). For client commands that accept it (the root TUI, `run`, `mini`, `api`, `debug agents` and `debug config`), when the overlay is applied it prepends `--standalone` as the first argument so OpenCode spawns a private per-launch server that inherits the overlay, instead of reusing the shared background service that ignores client environment overlays. All other user arguments keep their order and values, and cwd, environment, terminal, exit status and signals are preserved. If your arguments already contain `--standalone` before `--`, no duplicate is added. Commands that reject `--standalone` (such as `serve`, `service`, `debug paths`, `debug heap-dump`, `upgrade`, `auth`, `models`, `session`, `mcp` and `plugin`) are run without injection; `serve` reads the overlay environment directly. If your arguments contain `--server` (or `--server=URL`) before `--`, model routing cannot apply to that external server, so the launcher prints a warning and starts OpenCode with your original environment and arguments unchanged, preserving any existing `OPENCODE_CONFIG_CONTENT` byte for byte. When fallback or inheritance applies, the environment and arguments are left untouched. Simultaneous launches are independent, and there are no persistent workflow model overrides. If an existing `OPENCODE_CONFIG_CONTENT` is malformed, the launcher warns and starts with the original environment unchanged, adding no routing overlay or `--standalone`. If discovery fails or returns insufficient information, the launcher fails safely to native inheritance with a diagnostic and injects no invalid model reference.
 
-Eligibility is based on effective discovery evidence: the model appears in the effective model list, is enabled, its provider is available, the requested variant is supported, and it is not disabled. Catalog presence, presence in the effective list, authenticated providers, actual execution and remaining subscription quota are different things; the resolver does not run paid inference to prove a model is executable or has quota. A model in the catalog or effective list does not guarantee execution or remaining quota. Routing never silently downgrades High to another variant, substitutes another model from the same provider, or switches providers during an active session because of rate limits, quota, network or inference errors.
+Eligibility is based on effective discovery evidence: the model appears in the effective model list, is enabled, its provider is available, the requested variant is supported, and it is not disabled. Catalog presence, presence in the effective list, authenticated providers, actual execution and remaining subscription quota are different things; the resolver does not run paid inference to prove a model is executable or has quota. A model in the catalog or effective list does not guarantee execution or remaining quota. Routing never silently downgrades High to another variant. The server plugin's narrowly scoped, parent-controlled credit-exhaustion recovery is described above; the launcher resolver alone does not handle inference errors.
 
 To inspect routing without launching OpenCode:
 
@@ -117,7 +121,7 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 - Routing injection adds `--standalone` only for commands that accept it and only when it is not already present before `--`; commands that reject the flag (such as `debug paths`, `upgrade`, `service`, `auth`, `models` and `session`) are left without it.
 - A malformed config gives an actionable error and exit status 1; fix the config file or the path passed to `--config PATH`.
 - If `OPENCODE_CONFIG_CONTENT` is already set but malformed, the launcher warns and launches with your original environment unchanged, without a routing overlay.
-- A model can be present in discovery but still not executable or out of quota; routing does not check paid inference or remaining subscription quota, and it does not switch models or providers mid-session on rate limit, quota or network errors.
+- A model can be present in discovery but still not executable or out of quota; routing does not check paid inference or remaining subscription quota. Only explicitly recognized terminal credit-exhaustion errors trigger the parent-controlled recovery described above; generic rate limits and network errors do not.
 - To turn routing off, set `"enabled": false` in the routing config. To remove the routing config, delete `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`.
 - Upgrades preserve your routing preferences. Uninstall restores the OpenCode config directory backup and leaves the routing config file in place; delete that file if you do not want it kept.
 
@@ -129,22 +133,22 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.4.1.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.4.2.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.4.1.zip
+unzip opencode-parallel-workflow-v1.4.2.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```
 
-The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. New installs write the routing config with routing enabled; pass `--enable-model-routing` to enable an existing disabled config. Then restart OpenCode (`opencode service restart` if the background service is running).
+The installer shows what it will change and asks before it changes anything. Pass `--yes` to skip the question. New installs write the routing config with routing enabled; pass `--enable-model-routing` to enable an existing disabled config. OpenCode watches plugin and configuration files; use `/reload` if a full reload is needed.
 
 Upgrading from 1.4.0: run the new `install.sh`. The installer keeps the existing backup and preserves any existing routing config; enable a previously disabled config with `--enable-model-routing` or by setting `"enabled": true`.
 
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
-- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `lib/quota-failure.mjs`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
 - **Creates the routing config** at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, with routing enabled by default for new installs; `--enable-model-routing` sets `"enabled": true` on an existing config. An existing routing config is preserved on reinstall or upgrade. Uninstall leaves this file in place.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
@@ -188,6 +192,14 @@ Unit tests for model routing live in `tests/test_model_routing.py`:
 
 ```sh
 python3 -I tests/test_model_routing.py
+```
+
+Credit-recovery unit tests and an isolated OpenCode integration test (requires
+Node.js and OpenCode 2.6.4; uses only a loopback mock provider):
+
+```sh
+node --test tests/quota-failure.test.mjs tests/quota-plugin.test.mjs
+node tests/quota-integration.mjs
 ```
 
 ## License
