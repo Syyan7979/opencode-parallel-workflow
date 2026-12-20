@@ -11,7 +11,7 @@ BACKUP_DIR="$STATE_DIR/backup"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 MODEL_ROUTING_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$NAME"
 MODEL_ROUTING_FILE="$MODEL_ROUTING_DIR/model-routing.json"
-FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py lib/quota-failure.mjs)
+FILES=(lib/quota-failure.mjs agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py)
 ASSUME_YES=0
 ENABLE_MODEL_ROUTING=0
 
