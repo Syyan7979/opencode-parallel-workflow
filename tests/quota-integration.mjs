@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url"
 
 process.env.RUN_ORCHESTRATOR = "1"
 process.env.REAL_PLUGIN = "1"
+const goMode = process.env.OPW_TEST_GO_LIMIT === "1"
+const startLimited = goMode && process.env.OPW_TEST_START_LIMITED === "1"
+const primaryProvider = goMode ? "opencode-go" : "mock-primary"
 const root = await mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), "opencode-quota-test-"))
 const mode = process.env.PARENT_TEST_MODE === "parent-controlled" ? "parent-controlled" : "listener"
 const realPlugin = process.env.REAL_PLUGIN === "1"
@@ -20,15 +23,28 @@ await mkdir(plugin, { recursive: true })
 await writeFile(log, "")
 const requests = []
 const resumedIDs = new Set()
+let goFailureSent = startLimited
+let postResetFollowupSent = false
 const mock = httpServer(async (req, res) => {
   let text = ""
   for await (const chunk of req) text += chunk
   let body = {}
   try { body = JSON.parse(text) } catch {}
   requests.push({ path: req.url, model: body.model, messages: body.messages, tools: body.tools })
-  if (req.url.startsWith("/primary/")) {
-    res.writeHead(402, { "content-type": "application/json" })
-    res.end(JSON.stringify({ error: { message: "insufficient credits", type: "insufficient_quota", code: "insufficient_quota" } }))
+  if (req.url.startsWith("/primary/") && !(goMode && goFailureSent)) {
+    if (goMode) {
+      goFailureSent = true
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "300" })
+      res.end(JSON.stringify({
+        type: "error", status: 429, code: "GoUsageLimitError",
+        message: "OpenCode Go usage limit reached (weekly, resets in 5m).",
+        metadata: { limitName: "weekly", product: "go" },
+        error: { type: "GoUsageLimitError", code: "GoUsageLimitError", message: "OpenCode Go usage limit reached (weekly, resets in 5m)." },
+      }))
+    } else {
+      res.writeHead(402, { "content-type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "insufficient credits", type: "insufficient_quota", code: "insufficient_quota" } }))
+    }
     return
   }
   if (process.env.RUN_ORCHESTRATOR === "1" && body.tools?.some(t => t.function?.name === "subagent") &&
@@ -38,11 +54,15 @@ const mock = httpServer(async (req, res) => {
     const completed = /background-result kind=\\?"subagent\\?".*?state=\\?"completed/.test(messages)
     const alreadyLaunched = /"role":"tool"/.test(messages)
     let args
-    if (failure && !completed && !resumedIDs.has(failure[1])) {
+    const completedChild = messages.match(/background-result kind=\\?"subagent\\?" sessionID=\\?"(ses_[A-Za-z0-9]+)\\?" state=\\?"completed/)
+    if (goMode && messages.includes("Resume the same child after the allowance reset") && completedChild && !postResetFollowupSent) {
+      postResetFollowupSent = true
+      args = { agent: "general", description: "Check restored allowance", prompt: "Verify the task is complete from the existing history.", sessionID: completedChild[1] }
+    } else if (failure && !completed && !resumedIDs.has(failure[1])) {
       resumedIDs.add(failure[1])
       args = { agent: "general", description: "Resume failed task", prompt: "Continue the original task from recorded history; do not repeat side effects.", sessionID: failure[1] }
     }
-    else if (!alreadyLaunched && !failure && !completed) args = { agent: "general", description: "Run original task", prompt: "Perform the original task.", model: "mock-primary/primary-model#high" }
+    else if (!alreadyLaunched && !failure && !completed) args = { agent: "general", description: "Run original task", prompt: "Perform the original task.", ...(startLimited ? {} : { model: primaryProvider + "/primary-model#high" }) }
     if (args) {
       const make = (delta, finish_reason = null) => JSON.stringify({ id:"parent-mock", object:"chat.completion.chunk", created:1, model:"fallback-model", choices:[{index:0,delta,finish_reason}] })
       res.writeHead(200, { "content-type":"text/event-stream" })
@@ -69,6 +89,39 @@ const out = (v) => appendFileSync(${JSON.stringify(log)}, JSON.stringify({ at:Da
 export default {
   id:"recovery-experiment",
   async setup(ctx) {
+    if (${JSON.stringify(goMode)}) {
+      const nativeFetch = globalThis.fetch
+      const nativeSetTimeout = globalThis.setTimeout
+      const nativeNow = Date.now
+      let goAvailable = !${JSON.stringify(startLimited)}
+      let clockAdvance = 0
+      Date.now = () => nativeNow() + clockAdvance
+      if (${JSON.stringify(startLimited)}) {
+        nativeSetTimeout(() => { goAvailable = true; clockAdvance += 31000 }, 2500)
+      }
+      // Accelerate only the workflow's five-minute allowance rechecks; this
+      // isolated server uses no real providers or credentials.
+      globalThis.setTimeout = (fn, ms, ...args) => nativeSetTimeout(fn, ms === 300000 ? 250 : ms, ...args)
+      await ctx.session.hook("retry", (event) => {
+        if (event.error?.type === "provider.go-limit") {
+          goAvailable = false
+          clockAdvance += 31000
+          nativeSetTimeout(() => { goAvailable = true; clockAdvance += 31000 }, 2500)
+        }
+      })
+      globalThis.fetch = (url, options) => String(url) === "https://opencode.ai/zen/go/v1/usage"
+        ? Promise.resolve(new Response(JSON.stringify({usage:{
+            rolling:{status:"ok"},
+            weekly:{status:goAvailable?"ok":"rate-limited",resetsAt:"2030-01-07T00:00:00Z"},
+            monthly:{status:"ok"}
+          }}), {status:200,headers:{"content-type":"application/json"}}))
+        : nativeFetch(url, options)
+      const router = await import(${JSON.stringify(path.join(work, "router", "parallel-model-routing.js"))})
+      await router.default.setup({ ...ctx, integration:{ connection:{
+        async active(){return {type:"credential",id:"test-only"}},
+        async resolve(){return {type:"key",key:"dummy",metadata:{orgID:"dummy"}}},
+      } } })
+    }
     const controller = new AbortController()
     const pending = new Map()
     if (!${JSON.stringify(realPlugin)}) {
@@ -116,12 +169,21 @@ if (realPlugin) {
   await mkdir(path.join(configRoot, "lib"), { recursive: true })
   await mkdir(path.join(home, ".config", "opencode-parallel-workflow"), { recursive: true })
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "files")
-  await copyFile(path.join(src, "plugins", "parallel-model-routing.js"), path.join(configRoot, "plugins", "parallel-model-routing.js"))
+  if (goMode) {
+    await mkdir(path.join(work, "router"), { recursive: true })
+    await mkdir(path.join(work, "lib"), { recursive: true })
+    await copyFile(path.join(src, "plugins", "parallel-model-routing.js"), path.join(work, "router", "parallel-model-routing.js"))
+    await copyFile(path.join(src, "lib", "quota-failure.mjs"), path.join(work, "lib", "quota-failure.mjs"))
+    await copyFile(path.join(src, "lib", "go-usage.mjs"), path.join(work, "lib", "go-usage.mjs"))
+  } else {
+    await copyFile(path.join(src, "plugins", "parallel-model-routing.js"), path.join(configRoot, "plugins", "parallel-model-routing.js"))
+  }
   await copyFile(path.join(src, "plugins", "subagent-guard.js"), path.join(configRoot, "plugins", "subagent-guard.js"))
   await copyFile(path.join(src, "lib", "quota-failure.mjs"), path.join(configRoot, "lib", "quota-failure.mjs"))
+  await copyFile(path.join(src, "lib", "go-usage.mjs"), path.join(configRoot, "lib", "go-usage.mjs"))
   await writeFile(path.join(home, ".config", "opencode-parallel-workflow", "model-routing.json"), JSON.stringify({
     modelRouting: { enabled: true, strategy: "first-available", fallback: "inherit", preferredModels: [
-      { model: "mock-primary/primary-model", variant: "high" }, { model: "mock-fallback/fallback-model", variant: "high" },
+      { model: primaryProvider + "/primary-model", variant: "high" }, { model: "mock-fallback/fallback-model", variant: "high" },
     ] },
   }))
 }
@@ -130,7 +192,7 @@ await writeFile(path.join(home, ".config", "opencode", "opencode.json"), JSON.st
   plugins: [plugin],
   ...(realPlugin ? { agents: { orchestrator: { mode: "primary", permissions: [{ action: "*", resource: "*", effect: "deny" }, { action: "subagent", resource: "*", effect: "allow" }] } } } : {}),
   providers: {
-    "mock-primary": provider("primary", "primary-model"),
+    [primaryProvider]: provider("primary", "primary-model"),
     "mock-fallback": provider("fallback", "fallback-model"),
   },
 }))
@@ -164,11 +226,22 @@ try {
   if (!ready) throw Error("isolated server did not start")
   const parent = (await api("/api/session", "POST", { title: "test parent", agent: realPlugin ? "orchestrator" : "build", model: { providerID: "mock-fallback", id: "fallback-model" } })).data
   if (process.env.RUN_ORCHESTRATOR === "1") {
+    if (startLimited) {
+      let ready = false
+      for (let i = 0; i < 20; i++) {
+        try {
+          const agent = await api("/api/agent/general")
+          if (agent.data?.model?.providerID === "mock-fallback" && agent.data?.model?.variant === "high") { ready = true; break }
+        } catch {}
+        await delay(50)
+      }
+      if (!ready) throw Error("Limited-start fallback agent did not become ready")
+    }
     await api(`/api/session/${parent.id}/prompt`, "POST", { text: "Use a subagent to perform the original task. If it fails due to credits, resume the same child." })
     let events = []
     for (let i = 0; i < 160; i++) {
       events = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse)
-      if (events.some(e => realPlugin ? e.type === "session.model.selected" : e.kind === "switch-ok") &&
+      if ((startLimited || events.some(e => realPlugin ? e.type === "session.model.selected" : e.kind === "switch-ok")) &&
           events.some(e => e.type === "session.execution.succeeded" && e.data?.sessionID !== parent.id)) break
       await delay(100)
     }
@@ -176,13 +249,30 @@ try {
     const messages = await api(`/api/session/${parent.id}/message?limit=100`)
     const children = await api(`/api/session?parentID=${parent.id}`)
     const general = realPlugin ? await api("/api/agent/general") : null
-    console.log(JSON.stringify({ root, parentID:parent.id, events, messages, children, general, requests: requests.map(r => ({path:r.path,model:r.model,messages:r.messages})) }, null, 2))
+    let restoredAgent = null
+    let restoredChild = null
+    if (goMode) {
+      await delay(3500)
+      restoredAgent = await api("/api/agent/general")
+      await api(`/api/session/${parent.id}/prompt`, "POST", { text: "Resume the same child after the allowance reset." })
+      const firstChildID = children.data[0]?.id
+      for (let i = 0; i < 100; i++) {
+        const fresh = await api(`/api/session/${firstChildID}`)
+        if (fresh.data?.model?.providerID === "opencode-go" &&
+            requests.filter(r => r.path.startsWith("/primary/")).length >= (startLimited ? 1 : 2)) { restoredChild = fresh; break }
+        await delay(100)
+      }
+    }
+    console.log(JSON.stringify({ root, parentID:parent.id, events, messages, children, general, restoredAgent, restoredChild, requests: requests.map(r => ({path:r.path,model:r.model,messages:r.messages})) }, null, 2))
     const calls = messages.data.flatMap(m => m.content ?? []).filter(c => c.type === "tool" && c.name === "subagent")
     const childIDs = children.data.map(c => c.id)
-    if (childIDs.length !== 1 || calls.filter(c => c.state?.input?.sessionID === childIDs[0]).length !== 1 ||
-        !events.some(e => realPlugin ? e.type === "session.model.selected" && e.data?.sessionID === childIDs[0] : e.kind === "switch-ok" && e.sessionID === childIDs[0]) ||
+    if (childIDs.length !== 1 || calls.filter(c => c.state?.input?.sessionID === childIDs[0]).length !== (startLimited ? 0 : 1) ||
+        (!startLimited && !events.some(e => realPlugin ? e.type === "session.model.selected" && e.data?.sessionID === childIDs[0] : e.kind === "switch-ok" && e.sessionID === childIDs[0])) ||
+        (goMode && !startLimited && !events.some(e => e.type === "session.execution.failed" && e.data?.sessionID === childIDs[0] && e.data?.error?.type === "provider.go-limit")) ||
         !events.some(e => e.type === "session.execution.succeeded" && e.data?.sessionID === childIDs[0]) ||
         (realPlugin && (general?.data?.model?.providerID !== "mock-fallback" || general?.data?.model?.variant !== "high" || children.data[0].model?.variant !== "high")) ||
+        (goMode && (restoredAgent?.data?.model?.providerID !== "opencode-go" || restoredAgent?.data?.model?.variant !== "high")) ||
+        (goMode && (restoredChild?.data?.model?.providerID !== "opencode-go" || restoredChild?.data?.model?.variant !== "high")) ||
         !requests.some(r => r.path.startsWith("/fallback/") && JSON.stringify(r.messages).includes("Perform the original task."))) {
       throw Error("Orchestrator-driven child recovery or exactly-one constraints were not verified")
     }

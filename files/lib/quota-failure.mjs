@@ -2,7 +2,9 @@
 // "quota", context limits, authentication errors, or transport failures as
 // exhausted credit. Provider response text must not be logged here.
 export function isCreditExhaustion(error) {
-  if (!error || error.type !== "provider.quota") return false
+  if (!error) return false
+  if (error.type === "provider.go-limit") return true
+  if (error.type !== "provider.quota") return false
   const message = typeof error.message === "string" ? error.message : ""
   const explicit = /\b(?:insufficient[_ -]?(?:credits?|balance|quota)|(?:credits?|balance|billing quota)[ -]+(?:exhausted|depleted|exceeded))\b/i
   return explicit.test(message)

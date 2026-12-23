@@ -23,7 +23,7 @@
 // in addition, model/provider update events re-resolve here and reload the
 // agent registry only when the resolution actually changed, so the chain
 // re-resolves dynamically: deepseek-v4.1-flash unavailable -> next preference
-// (gpt-6-luna-fast) automatically; every preference gone -> inherit.
+// (gpt-6-luna) automatically; every preference gone -> inherit.
 //
 // The agent transform executor is synchronous (all built-in opencode plugins
 // use synchronous transform callbacks), so each transform application reads
@@ -37,6 +37,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { isCreditExhaustion, nextCandidate } from "../lib/quota-failure.mjs"
+import { getGoUsage, invalidateGoUsage, matchingGoFailure, noteGoFailure } from "../lib/go-usage.mjs"
 
 const CONFIG_PATH = path.join(
   process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || os.homedir(), ".config"),
@@ -179,12 +180,16 @@ export default {
       return
     }
 
-    const state = { preferences: { ok: false, reason: "not resolved" }, model: null }
+    const state = { preferences: { ok: false, reason: "not resolved" }, model: null, goUsage: { state: "unknown" } }
     const failures = new Map()
     const blockedProviders = new Map()
     const cooldownTimers = new Map()
     const controller = new AbortController()
     let rerouteTimer
+    let usageTimer
+    let usageChecking = false
+    let stopped = false
+    let goVersion = 0
     const cooldownMs = 30 * 60 * 1000
     let reloading = false
 
@@ -199,6 +204,7 @@ export default {
       }
       try {
         const entries = state.preferences.entries.filter((entry) => {
+          if (entry.providerID === "opencode-go" && state.goUsage.state !== "available") return false
           const until = blockedProviders.get(entry.providerID) ?? 0
           if (until <= Date.now()) blockedProviders.delete(entry.providerID)
           return until <= Date.now()
@@ -239,6 +245,45 @@ export default {
       }
     }
 
+    // A Go model is selected only after all three Go meters have been
+    // positively confirmed available. Unknown / unavailable usage fails safe.
+    async function refreshGoUsage() {
+      if (stopped || usageChecking || !state.preferences.entries?.some((p) => p.providerID === "opencode-go")) return
+      usageChecking = true
+      try {
+        const version = goVersion
+        const result = await getGoUsage(ctx)
+        // A limit observed while the request was in flight supersedes that
+        // potentially stale response.
+        if (version === goVersion) state.goUsage = result
+        if (!stopped) await rerouteAndReload("Go usage check")
+      } finally {
+        usageChecking = false
+        if (!stopped) {
+          // Periodic checks notice both allowance replenishment and new limits;
+          // no inference or paid probe is made.
+          let wait = 5 * 60 * 1000
+          if (state.goUsage.state === "limited" && Number.isFinite(state.goUsage.resetAt)) {
+            wait = Math.min(wait, Math.max(30000, state.goUsage.resetAt - Date.now() + 1000))
+          }
+          clearTimeout(usageTimer)
+          usageTimer = setTimeout(() => { refreshGoUsage().catch(() => {}) }, wait)
+          usageTimer.unref?.()
+        }
+      }
+    }
+
+    function markGoLimited() {
+      const scope = state.goUsage.scope
+      goVersion++
+      invalidateGoUsage(scope)
+      state.goUsage = { state: "limited", ...(scope ? { scope } : {}) }
+      clearTimeout(usageTimer)
+      usageTimer = setTimeout(() => { refreshGoUsage().catch(() => {}) }, 5 * 60 * 1000)
+      usageTimer.unref?.()
+      rerouteAndReload("Go usage limit").catch(() => {})
+    }
+
     await reroute("plugin load", true)
     if (!state.preferences.ok) {
       // Missing or disabled routing config: pure inherit, zero side effects.
@@ -269,10 +314,23 @@ export default {
     // Observe candidate failures during retry classification; only the later
     // terminal execution event makes them actionable.
     if (ctx.session?.hook && ctx.tool?.hook && ctx.session?.get && ctx.session?.switchModel) {
+      await ctx.session.hook("context", (event) => {
+        // "inherit" could itself be Go, and an old child or explicit model
+        // selection can bypass the agent registry. Never dispatch a configured
+        // Go model while usage is limited or unknown.
+        if (state.preferences.ok && state.goUsage.state !== "available" &&
+            SUBAGENTS.includes(event.agent) && event.model?.providerID === "opencode-go" &&
+            state.preferences.entries?.some((p) =>
+              p.providerID === event.model.providerID && p.modelID === event.model.id)) {
+          throw new Error("OpenCode Go allowance is limited or unverified; use an eligible fallback model.")
+        }
+      })
       await ctx.session.hook("retry", (event) => {
         if (!state.preferences.ok || !Array.isArray(state.preferences.entries) ||
             !SUBAGENTS.includes(event.agent) || !isCreditExhaustion(event.error)) return
+        if (event.error.type === "provider.go-limit" && event.model?.providerID !== "opencode-go") return
         if (!state.preferences.entries.some((p) => p.providerID === event.model?.providerID && p.modelID === event.model?.id)) return
+        if (event.error.type === "provider.go-limit") noteGoFailure(event.sessionID, state.goUsage.scope)
         let release
         const terminal = new Promise((resolve) => { release = resolve })
         const previous = failures.get(event.sessionID)
@@ -288,7 +346,37 @@ export default {
         if (call.agent !== "orchestrator" || call.tool !== "subagent" || !call.input?.sessionID) return
         const id = call.input.sessionID
         const failure = failures.get(id)
-        if (!failure) return
+        if (!failure) {
+          // Existing children keep a stored model. Reconcile only children
+          // already on a configured preference, never an explicit tool model
+          // override or a model outside this workflow's preference list.
+          if (!state.preferences.ok || !state.model || call.input.model || !ctx.session.wait) return
+          const session = unwrapDataEnvelope(await ctx.session.get({ sessionID: id }))
+          if (session?.parentID !== call.sessionID || !SUBAGENTS.includes(session.agent) || !session.model) return
+          const managed = state.preferences.entries.some((p) =>
+            p.providerID === session.model.providerID && p.modelID === session.model.id &&
+            (p.variant === undefined || p.variant === session.model.variant))
+          if (!managed || refOf(session.model) === refOf(state.model)) return
+          const target = { ...state.model }
+          let timer
+          const idle = await Promise.race([
+            Promise.resolve(ctx.session.wait({ sessionID: id })).then(() => true, () => false),
+            new Promise((resolve) => { timer = setTimeout(() => resolve(false), 250) }),
+          ])
+          clearTimeout(timer)
+          if (!idle) throw new Error("Model routing refused to switch a running child; wait for its result.")
+          if (refOf(target) !== refOf(state.model) ||
+              (target.providerID === "opencode-go" && state.goUsage.state !== "available")) {
+            throw new Error("Model routing changed during the follow-up; retry after it settles.")
+          }
+          await ctx.session.switchModel({ sessionID: id, model: target })
+          const updated = unwrapDataEnvelope(await ctx.session.get({ sessionID: id }))
+          if (updated?.model?.providerID !== target.providerID || updated?.model?.id !== target.id ||
+              (target.variant !== undefined && updated?.model?.variant !== target.variant)) {
+            throw new Error("Model routing failed: the child model switch could not be verified.")
+          }
+          return
+        }
         if (!state.preferences.ok) {
           failure.release(false)
           failures.delete(id)
@@ -336,19 +424,30 @@ export default {
           try {
             for await (const event of stream) {
               if (event.type.startsWith("session.execution.")) {
+                const sameGoAccount = event.type === "session.execution.failed" &&
+                  event.data?.error?.type === "provider.go-limit" &&
+                  matchingGoFailure(event.data?.sessionID, state.goUsage.scope)
+                if (sameGoAccount) markGoLimited()
                 const failure = failures.get(event.data?.sessionID)
                 if (!failure) continue
                 if (event.type === "session.execution.failed" && isCreditExhaustion(event.data?.error)) {
                   failure.confirmed = true
-                  blockedProviders.set(failure.model.providerID, Date.now() + cooldownMs)
-                  clearTimeout(cooldownTimers.get(failure.model.providerID))
-                  const timer = setTimeout(() => {
-                    blockedProviders.delete(failure.model.providerID)
-                    cooldownTimers.delete(failure.model.providerID)
-                    rerouteAndReload("credit cooldown expired").catch(() => {})
-                  }, cooldownMs)
-                  timer.unref?.()
-                  cooldownTimers.set(failure.model.providerID, timer)
+                  if (failure.model.providerID === "opencode-go") {
+                    // A terminal Go limit is authoritative even if the last
+                    // usage response was stale. Recheck rather than retrying
+                    // blindly after a fixed 30-minute delay.
+                    if (!sameGoAccount) markGoLimited()
+                  } else {
+                    blockedProviders.set(failure.model.providerID, Date.now() + cooldownMs)
+                    clearTimeout(cooldownTimers.get(failure.model.providerID))
+                    const timer = setTimeout(() => {
+                      blockedProviders.delete(failure.model.providerID)
+                      cooldownTimers.delete(failure.model.providerID)
+                      rerouteAndReload("credit cooldown expired").catch(() => {})
+                    }, cooldownMs)
+                    timer.unref?.()
+                    cooldownTimers.set(failure.model.providerID, timer)
+                  }
                   failure.release(true)
                   rerouteAndReload("credit exhaustion").catch(() => {})
                 } else {
@@ -374,9 +473,14 @@ export default {
     } catch {
       // Event subscription unavailable; reload-driven re-resolution still applies.
     }
+    if (state.preferences.entries?.some((p) => p.providerID === "opencode-go")) {
+      refreshGoUsage().catch(() => {})
+    }
     return () => {
+      stopped = true
       controller.abort()
       clearTimeout(rerouteTimer)
+      clearTimeout(usageTimer)
       for (const timer of cooldownTimers.values()) clearTimeout(timer)
       for (const failure of failures.values()) failure.release(false)
     }

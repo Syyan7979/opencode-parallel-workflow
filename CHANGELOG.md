@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.3 (2026-12-20)
+
+- Fixed OpenCode Go weekly, rolling and monthly usage-limit failures (`provider.go-limit`). Routing now checks the connected Go account's usage before selecting Go, fails safely to the next preference if a meter is limited or unknown, and rechecks approximately every five minutes without paid inference. Once all Go meters report available, new subagents select Go again. A later follow-up to an idle child using one of the configured preferences also updates that child's selected model; explicit model overrides and unrelated models are preserved.
+- Changed the suggested fallback for new installs to `openai/gpt-6-luna` high. Existing routing configurations are preserved exactly; upgrading a Luna-only configuration does **not** automatically re-enable Go.
+- The usage check requires a supported OpenCode connection and does not assume that a listed model has usable allowance. It remains conservative when optional Use balance is enabled. The routing CLI remains catalog-only; see the README for scope, failure and cost limitations.
+- Tested with the original structured `GoUsageLimitError` shape, simulated allowance reset, the existing guard, and local mock providers; no paid inference was used for the integration test.
+
 ## 1.4.2 (2026-12-20)
 
 - Added conservative subagent credit-exhaustion recovery. A terminal, explicitly recognized credit failure temporarily skips that provider in the affected server location for 30 minutes. On an orchestrator follow-up to the same child, the plugin verifies ownership and switches that child to the next eligible configured provider. The orchestrator handles the error and decides whether to resume; the plugin never launches a competing retry.

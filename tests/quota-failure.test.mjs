@@ -6,6 +6,7 @@ test("recognizes explicit provider credit exhaustion only", () => {
   for (const message of ["insufficient credits", "insufficient_quota", "balance exhausted"]) {
     assert.equal(isCreditExhaustion({ type: "provider.quota", message }), true)
   }
+  assert.equal(isCreditExhaustion({ type: "provider.go-limit", message: "OpenCode Go weekly usage limit reached", status: 429 }), true)
   for (const error of [
     { type: "provider.quota", message: "rate limit exceeded", status: 429 },
     { type: "provider.quota", message: "context length exceeded" },

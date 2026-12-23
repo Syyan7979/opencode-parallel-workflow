@@ -103,3 +103,207 @@ test("an interrupted run does not trigger credit recovery", async () => {
   await assert.rejects(followup, /not confirmed/)
   assert.equal(f.updates.length, 0)
 })
+
+test("Go weekly limit stays on fallback until a confirmed usage check and resumes managed children on Go", async () => {
+  const config = path.join(process.env.XDG_CONFIG_HOME, "opencode-parallel-workflow", "model-routing.json")
+  const original = await (await import("node:fs/promises")).readFile(config, "utf8")
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const originalDateNow = Date.now
+  let fakeNow = Date.now()
+  const timers = []
+  let limited = true
+  let dispose
+  try {
+    await writeFile(config, JSON.stringify({ modelRouting: { enabled: true, preferredModels: [
+      { model: "opencode-go/first", variant: "high" }, { model: "backup/second", variant: "high" },
+    ] } }))
+    globalThis.fetch = async () => ({ ok: true, async json() { return { usage: {
+      rolling: { status: "ok" },
+      weekly: { status: limited ? "rate-limited" : "ok", resetsAt: "2030-01-07T00:00:00Z" },
+      monthly: { status: "ok" },
+    } } } })
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 30000) { const timer = { fn, unref() {} }; timers.push(timer); return timer }
+      return originalSetTimeout(fn, ms, ...args)
+    }
+    globalThis.clearTimeout = (timer) => {
+      if (timer && typeof timer === "object" && "fn" in timer) return
+      originalClearTimeout(timer)
+    }
+    Date.now = () => fakeNow
+    const f = fixture()
+    let current = { providerID: "backup", id: "second", variant: "high" }
+    f.ctx.model.list = async () => [
+      { providerID: "opencode-go", id: "first", variants: ["high"] },
+      { providerID: "backup", id: "second", variants: ["high"] },
+    ]
+    f.ctx.integration = { connection: {
+      async active() { return { type: "credential", id: "dummy" } },
+      async resolve() { return { type: "oauth", access: "dummy", metadata: { orgID: "dummy" } } },
+    } }
+    f.ctx.session.get = async () => ({ data: { parentID: "parent", agent: "general", model: current } })
+    f.ctx.session.wait = async () => {}
+    f.ctx.session.switchModel = async ({ model }) => { current = model; f.updates.push(model) }
+    dispose = await plugin.setup(f.ctx)
+    await tick(); await tick()
+    function routed() {
+      let model
+      f.handlers.transform({ update(id, fn) { if (id === "general") { const draft = {}; fn(draft); model = draft.model } } })
+      return model
+    }
+    assert.equal(routed().providerID, "backup")
+    assert.throws(() => f.handlers.context({ agent: "general", model: { providerID: "opencode-go", id: "first" } }), /limited or unverified/)
+    assert.ok(timers.length > 0)
+    limited = false
+    fakeNow += 31000
+    timers.at(-1).fn()
+    await tick(); await tick()
+    assert.equal(routed().providerID, "opencode-go")
+    assert.doesNotThrow(() => f.handlers.context({ agent: "general", model: { providerID: "opencode-go", id: "first" } }))
+    await f.handlers["execute.before"]({ agent: "orchestrator", tool: "subagent", sessionID: "parent", input: { sessionID: "child", model: "backup/second#high" } })
+    assert.equal(current.providerID, "backup")
+    current = { providerID: "custom", id: "override", variant: "high" }
+    await f.handlers["execute.before"]({ agent: "orchestrator", tool: "subagent", sessionID: "parent", input: { sessionID: "child" } })
+    assert.equal(current.providerID, "custom")
+    current = { providerID: "backup", id: "second", variant: "high" }
+    await f.handlers["execute.before"]({ agent: "orchestrator", tool: "subagent", sessionID: "parent", input: { sessionID: "child" } })
+    assert.deepEqual(current, { providerID: "opencode-go", id: "first", variant: "high" })
+    const error = { type: "provider.go-limit", message: "OpenCode Go weekly usage limit reached" }
+    f.handlers.retry({ sessionID: "child", agent: "general", model: current, error })
+    f.emit({ type: "session.execution.failed", data: { sessionID: "child", error } })
+    await tick(); await tick()
+    assert.equal(routed().providerID, "backup")
+    assert.throws(() => f.handlers.context({ agent: "general", model: { providerID: "opencode-go", id: "first" } }), /limited or unverified/)
+    await f.handlers["execute.before"]({ agent: "orchestrator", tool: "subagent", sessionID: "parent", input: { sessionID: "child" } })
+    assert.equal(current.providerID, "backup")
+  } finally {
+    dispose?.()
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+    Date.now = originalDateNow
+    await writeFile(config, original)
+  }
+})
+
+test("a confirmed Go limit is shared across locations for the same connection, not another account", async () => {
+  const config = path.join(process.env.XDG_CONFIG_HOME, "opencode-parallel-workflow", "model-routing.json")
+  const original = await (await import("node:fs/promises")).readFile(config, "utf8")
+  const originalFetch = globalThis.fetch
+  const disposers = []
+  try {
+    await writeFile(config, JSON.stringify({ modelRouting: { enabled: true, preferredModels: [
+      { model: "opencode-go/first", variant: "high" }, { model: "backup/second", variant: "high" },
+    ] } }))
+    globalThis.fetch = async () => ({ ok: true, async json() { return { usage: {
+      rolling: { status: "ok" }, weekly: { status: "ok" }, monthly: { status: "ok" },
+    } } } })
+    function location(account) {
+      const f = fixture()
+      f.ctx.model.list = async () => [
+        { providerID: "opencode-go", id: "first", variants: ["high"] },
+        { providerID: "backup", id: "second", variants: ["high"] },
+      ]
+      f.ctx.integration = { connection: {
+        async active() { return { type: "credential", id: account } },
+        async resolve() { return { type: "oauth", access: "dummy", metadata: { orgID: "workspace" } } },
+      } }
+      return f
+    }
+    const first = location("same"), second = location("same"), other = location("different")
+    for (const f of [first, second, other]) disposers.push(await plugin.setup(f.ctx))
+    await tick(); await tick()
+    function routed(f) {
+      let model
+      f.handlers.transform({ update(id, fn) { if (id === "general") { const draft = {}; fn(draft); model = draft.model } } })
+      return model.providerID
+    }
+    assert.deepEqual([routed(first), routed(second), routed(other)], ["opencode-go", "opencode-go", "opencode-go"])
+    const error = { type: "provider.go-limit", message: "OpenCode Go weekly usage limit reached" }
+    first.handlers.retry({ sessionID: "shared-child", agent: "general", model: { providerID: "opencode-go", id: "first", variant: "high" }, error })
+    const event = { type: "session.execution.failed", data: { sessionID: "shared-child", error } }
+    for (const f of [first, second, other]) f.emit(event)
+    await tick(); await tick()
+    assert.deepEqual([routed(first), routed(second), routed(other)], ["backup", "backup", "opencode-go"])
+  } finally {
+    for (const dispose of disposers) dispose?.()
+    globalThis.fetch = originalFetch
+    await writeFile(config, original)
+  }
+})
+
+test("an in-flight stale available response cannot override a newer Go-limit failure", async () => {
+  const config = path.join(process.env.XDG_CONFIG_HOME, "opencode-parallel-workflow", "model-routing.json")
+  const original = await (await import("node:fs/promises")).readFile(config, "utf8")
+  const originalFetch = globalThis.fetch
+  let finishFetch
+  let dispose
+  try {
+    await writeFile(config, JSON.stringify({ modelRouting: { enabled: true, preferredModels: [
+      { model: "opencode-go/first", variant: "high" }, { model: "backup/second", variant: "high" },
+    ] } }))
+    globalThis.fetch = () => new Promise(resolve => { finishFetch = resolve })
+    const f = fixture()
+    f.ctx.model.list = async () => [
+      { providerID: "opencode-go", id: "first", variants: ["high"] },
+      { providerID: "backup", id: "second", variants: ["high"] },
+    ]
+    f.ctx.integration = { connection: {
+      async active() { return { type: "credential", id: "stale-test" } },
+      async resolve() { return { type: "oauth", access: "dummy", metadata: { orgID: "stale-test" } } },
+    } }
+    dispose = await plugin.setup(f.ctx)
+    await tick()
+    assert.equal(typeof finishFetch, "function")
+    const error = { type: "provider.go-limit", message: "OpenCode Go weekly usage limit reached" }
+    f.handlers.retry({ sessionID: "stale-child", agent: "general", model: { providerID: "opencode-go", id: "first", variant: "high" }, error })
+    f.emit({ type: "session.execution.failed", data: { sessionID: "stale-child", error } })
+    await tick()
+    finishFetch({ ok: true, async json() { return { usage: {
+      rolling: { status: "ok" }, weekly: { status: "ok" }, monthly: { status: "ok" },
+    } } } })
+    await tick(); await tick()
+    let selected
+    f.handlers.transform({ update(id, fn) { if (id === "general") { const draft = {}; fn(draft); selected = draft.model } } })
+    assert.equal(selected.providerID, "backup")
+  } finally {
+    dispose?.()
+    globalThis.fetch = originalFetch
+    await writeFile(config, original)
+  }
+})
+
+test("unknown Go usage selects the fallback and refuses inherited Go dispatch", async () => {
+  const config = path.join(process.env.XDG_CONFIG_HOME, "opencode-parallel-workflow", "model-routing.json")
+  const original = await (await import("node:fs/promises")).readFile(config, "utf8")
+  const originalFetch = globalThis.fetch
+  let dispose
+  try {
+    await writeFile(config, JSON.stringify({ modelRouting: { enabled: true, preferredModels: [
+      { model: "opencode-go/first", variant: "high" }, { model: "backup/second", variant: "high" },
+    ] } }))
+    globalThis.fetch = async () => { throw Error("offline") }
+    const f = fixture()
+    f.ctx.model.list = async () => [
+      { providerID: "opencode-go", id: "first", variants: ["high"] },
+      { providerID: "backup", id: "second", variants: ["high"] },
+    ]
+    f.ctx.integration = { connection: {
+      async active() { return { type: "credential", id: "offline-test" } },
+      async resolve() { return { type: "oauth", access: "dummy", metadata: { orgID: "offline-test" } } },
+    } }
+    dispose = await plugin.setup(f.ctx)
+    await tick(); await tick()
+    let selected
+    f.handlers.transform({ update(id, fn) { if (id === "general") { const draft = {}; fn(draft); selected = draft.model } } })
+    assert.equal(selected.providerID, "backup")
+    assert.throws(() => f.handlers.context({ agent: "general", model: { providerID: "opencode-go", id: "first" } }), /limited or unverified/)
+    assert.doesNotThrow(() => f.handlers.context({ agent: "orchestrator", model: { providerID: "opencode-go", id: "first" } }))
+  } finally {
+    dispose?.()
+    globalThis.fetch = originalFetch
+    await writeFile(config, original)
+  }
+})

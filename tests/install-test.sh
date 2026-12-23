@@ -6,7 +6,7 @@ set -euo pipefail
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/opw-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py lib/quota-failure.mjs)
+FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py lib/quota-failure.mjs lib/go-usage.mjs)
 FAILS=0
 CASE=""
 EXTRA_ENV=()
@@ -36,7 +36,7 @@ import json, sys
 routing = json.load(open(sys.argv[1]))["modelRouting"]
 expected = [
     {"model": "opencode-go/deepseek-v4.1-flash", "variant": "high"},
-    {"model": "openai/gpt-6-luna-fast", "variant": "high"},
+    {"model": "openai/gpt-6-luna", "variant": "high"},
 ]
 sys.exit(0 if routing["preferredModels"] == expected else 1)
 ' "$1"
@@ -90,6 +90,7 @@ check "opencode-parallel-launch is executable" [ -x "$C/scripts/opencode-paralle
 check "opencode-parallel-routing is executable" [ -x "$C/scripts/opencode-parallel-routing" ]
 check "lib/model_routing.py installed" [ -f "$C/lib/model_routing.py" ]
 check "lib/quota-failure.mjs installed" [ -f "$C/lib/quota-failure.mjs" ]
+check "lib/go-usage.mjs installed" [ -f "$C/lib/go-usage.mjs" ]
 check "routing config created" [ -f "$R" ]
 check "routing config enabled by default" [ "$(value "$R" modelRouting enabled)" = true ]
 check "routing strategy is first-available" [ "$(value "$R" modelRouting strategy)" = '"first-available"' ]

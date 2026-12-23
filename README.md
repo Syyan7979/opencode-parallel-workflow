@@ -55,14 +55,14 @@ New installs enable model routing by default. When it is on, the five subagents 
 
 Model routing is deterministic and enabled by default for new installs. When it is on, Explore, General, Implementer, Reviewer and Scribe share one resolved model chosen from a preference list. The Orchestrator keeps whichever model and reasoning variant you select in OpenCode, the Build agent and all other agents are untouched, and delegation, worktrees and permissions do not change. There is no role-specific model selection, no LLM-based routing and no task classification.
 
-A server plugin (`plugins/parallel-model-routing.js`) applies the resolved model inside every OpenCode server, so all sessions — including plain `opencode` and the shared background `serve --service` server — get it without launching through a wrapper. It re-resolves on plugin load/reload and on model/provider update events (reloading agents only when the selection changes), following the first-available chain `opencode-go/deepseek-v4.1-flash` → `openai/gpt-6-luna-fast` → native inheritance. `scripts/opencode-parallel-launch` keeps its process-scoped environment-overlay behavior and applies the same resolved model to the process it launches.
+A server plugin (`plugins/parallel-model-routing.js`) applies the resolved model inside every OpenCode server, so all sessions — including plain `opencode` and the shared background `serve --service` server — get it without launching through a wrapper. It re-resolves on plugin load/reload, on model/provider update events and after Go usage checks, following the first-available chain `opencode-go/deepseek-v4.1-flash` → `openai/gpt-6-luna` → native inheritance. `scripts/opencode-parallel-launch` keeps its process-scoped environment-overlay behavior; the server plugin makes the final runtime selection.
 
 The installer creates a workflow-owned config at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json` with routing enabled. Existing installs keep their current config: upgrading from 1.4.0 leaves a disabled config disabled, and you can enable it by setting `"enabled": true` or running `install.sh --enable-model-routing`. Reinstalling or upgrading keeps an existing routing config and never overwrites your preferences. Uninstall restores the OpenCode config directory backup as before (removing the plugin with the rest of the installed files) and leaves the routing config file in place; delete that file if you do not want it kept.
 
 The suggested default preference order uses exact model identifiers and variant lists checked against OpenCode 2.6.4's catalog and interfaces:
 
 1. `opencode-go/deepseek-v4.1-flash` — DeepSeek V4.1 Flash 1214, variant `high` (catalog name `DeepSeek V4.1 Flash 1214`; exposed variants low/high/max).
-2. `openai/gpt-6-luna-fast` — GPT-6 Luna Fast, variant `high` (exposed variants none/low/medium/high/xhigh/max).
+2. `openai/gpt-6-luna` — GPT-6 Luna, variant `high` (exposed variants none/low/medium/high/xhigh/max).
 3. Fallback: native inheritance (`"fallback": "inherit"`), where the subagents use OpenCode's normal effective model.
 
 The config schema:
@@ -74,7 +74,7 @@ The config schema:
     "strategy": "first-available",
     "preferredModels": [
       { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
-      { "model": "openai/gpt-6-luna-fast", "variant": "high" }
+      { "model": "openai/gpt-6-luna", "variant": "high" }
     ],
     "fallback": "inherit"
   }
@@ -83,9 +83,11 @@ The config schema:
 
 Routing is on by default for new installs; enable an existing disabled config by setting `"enabled": true` or by running `install.sh --enable-model-routing`. Model identifiers must be exact `provider/model` IDs; the list is provider-agnostic, and you can reorder it or supply other exact IDs. `variant` is optional per entry; when specified it must exactly match an exposed model variant, and when omitted no explicit variant is requested (the model's/OpenCode's default handling applies). The recommended default entries above set `"variant": "high"` explicitly. There is no fuzzy matching: unknown or unsupported candidates are skipped with diagnostics. A malformed config produces an actionable error and the launcher exits 1; the server plugin is a no-op (native inheritance) when the config is missing, malformed or disabled. The only supported `strategy` is `first-available` and the only `fallback` is `inherit`. The routing config stores no credentials or tokens.
 
-If a configured subagent model finishes with an explicitly recognized credit-exhaustion error, the server plugin temporarily skips that provider for 30 minutes in that server location and routes newly selected agents to the next eligible provider. The orchestrator can then resume the same failed child; immediately before that follow-up, the plugin switches the child to the next eligible configured provider. The parent receives the original error and later the resumed result; the plugin does not itself start a parallel retry. If no alternate is eligible or the child ownership or switch cannot be verified, the follow-up fails rather than silently resuming with the exhausted model.
+When Go is in the configured preference list, the plugin checks the connected account's Go allowance before selecting it, then rechecks approximately every five minutes. If any rolling, weekly or monthly meter is limited—or its status cannot be verified—it skips Go and selects the next eligible configured provider. A terminal `provider.go-limit` error also switches the affected account's locations in that server to the next candidate. Once a usage check confirms all three Go meters are available again, Go becomes eligible for **new** subagents. On a subsequent orchestrator follow-up, an idle existing child already using a configured preference is switched to the then-selected model. Explicit tool model overrides and children using a model outside the preference list are preserved.
 
-This is conservative, not a general runtime failover: generic rate limits, context limits, unrecognized billing errors, and transient outages do not trigger it. The 30-minute cooldown is in memory per server location; server/plugin reloads or a different server or location start fresh. It does not inspect account balances or guarantee that the fallback can actually execute. The orchestrator is a model and may not choose to resume the child; inspect work and avoid repeating uncertain side effects. The `opencode-parallel-routing` CLI independently reports catalog-based selection and does **not** report the server's temporary cooldown. Switching providers can incur charges.
+The usage check uses the active OpenCode account's credential in memory to query the OpenCode Go usage endpoint. It does not persist or log credentials and does not run paid inference. Unavailable credentials, unsupported custom Console endpoints, malformed responses and network errors fail safe to the next candidate. If no fallback is eligible, native inheritance still applies, but a configured Go model is blocked from dispatch while its allowance is limited or unverified—even when inherited or explicitly requested. This is conservative: Go's optional **Use balance** feature may allow requests even when an allowance meter is limited, but the workflow still chooses the fallback. Separately, explicitly recognized non-Go credit-exhaustion errors use the existing 30-minute per-location cooldown.
+
+The parent receives the original failure and later the resumed result; the plugin does not launch a competing retry. The orchestrator is a model and may not choose to resume the child; inspect recorded work and avoid repeating uncertain side effects. Generic rate limits, context limits, unrecognized errors and outages are not automatic credit failures. The `opencode-parallel-routing` CLI is catalog-only: it does **not** report the live Go usage decision. Check the effective agent model in the active server as well. Switching providers may incur charges.
 
 Launching through the workflow launcher also applies the same routing to that process through a process-scoped overlay:
 
@@ -133,10 +135,10 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.4.2.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.4.3.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.4.2.zip
+unzip opencode-parallel-workflow-v1.4.3.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```
@@ -148,7 +150,7 @@ Upgrading from 1.4.0: run the new `install.sh`. The installer keeps the existing
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
-- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `lib/quota-failure.mjs`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `lib/quota-failure.mjs`, `lib/go-usage.mjs`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
 - **Creates the routing config** at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, with routing enabled by default for new installs; `--enable-model-routing` sets `"enabled": true` on an existing config. An existing routing config is preserved on reinstall or upgrade. Uninstall leaves this file in place.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
@@ -198,8 +200,9 @@ Credit-recovery unit tests and an isolated OpenCode integration test (requires
 Node.js and OpenCode 2.6.4; uses only a loopback mock provider):
 
 ```sh
-node --test tests/quota-failure.test.mjs tests/quota-plugin.test.mjs
+node --test tests/go-usage.test.mjs tests/quota-failure.test.mjs tests/quota-plugin.test.mjs
 node tests/quota-integration.mjs
+OPW_TEST_GO_LIMIT=1 node tests/quota-integration.mjs
 ```
 
 ## License
