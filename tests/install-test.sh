@@ -6,7 +6,7 @@ set -euo pipefail
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/opw-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py lib/quota-failure.mjs lib/go-usage.mjs)
+FILES=(agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py lib/quota-failure.mjs lib/go-usage.mjs scripts/opencode-parallel-usage lib/usage_report.py)
 FAILS=0
 CASE=""
 EXTRA_ENV=()
@@ -89,6 +89,8 @@ check "opencode-bounded is executable" [ -x "$C/scripts/opencode-bounded" ]
 check "opencode-parallel-launch is executable" [ -x "$C/scripts/opencode-parallel-launch" ]
 check "opencode-parallel-routing is executable" [ -x "$C/scripts/opencode-parallel-routing" ]
 check "lib/model_routing.py installed" [ -f "$C/lib/model_routing.py" ]
+check "opencode-parallel-usage is executable" [ -x "$C/scripts/opencode-parallel-usage" ]
+check "lib/usage_report.py installed" [ -f "$C/lib/usage_report.py" ]
 check "lib/quota-failure.mjs installed" [ -f "$C/lib/quota-failure.mjs" ]
 check "lib/go-usage.mjs installed" [ -f "$C/lib/go-usage.mjs" ]
 check "routing config created" [ -f "$R" ]
@@ -109,6 +111,22 @@ check "uninstall removed the config it created" [ ! -e "$C" ]
 check "uninstall removed the backup" [ ! -e "$S/backup" ]
 check "uninstall keeps the routing config" [ -f "$R" ]
 check "uninstall output notes the kept routing config" grep -q 'Model routing config kept at' "$H/uninstall.out"
+
+# Compaction is changed only on request, and a buffer the user set is kept.
+start compaction
+install
+check "compaction untouched by default" [ "$(python3 -I -c 'import json,sys; print("compaction" in json.load(open(sys.argv[1])))' "$C/opencode.json")" = False ]
+install --compact-large-models
+check "flag sets the compaction buffer" [ "$(value "$C/opencode.json" compaction buffer)" = 750000 ]
+install
+check "reinstall keeps the compaction buffer" [ "$(value "$C/opencode.json" compaction buffer)" = 750000 ]
+uninstall
+start compaction-own
+mkdir -p "$C"
+printf '{"compaction": {"buffer": "20%%"}}\n' > "$C/opencode.json"
+install --compact-large-models
+check "the user's own buffer is kept" [ "$(value "$C/opencode.json" compaction buffer)" = '"20%"' ]
+uninstall
 
 # 2. A v2 config with the user's own settings, agents, files and modes.
 start v2

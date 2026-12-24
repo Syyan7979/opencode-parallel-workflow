@@ -167,7 +167,23 @@ def merge(config, package):
     return notes
 
 
-def merge_config(config_dir, package_file, dry_run=False):
+# Opt-in. OpenCode compacts when a request nears the model's input limit minus this buffer, so models
+# with a 1M limit compact near 250k instead of 850k. Models with a limit under the buffer keep OpenCode's default.
+LARGE_MODEL_BUFFER = 750_000
+
+
+def compact_large_models(config):
+    compaction = config.setdefault("compaction", {})
+    if not isinstance(compaction, dict):
+        raise Abort("'compaction' is not an object")
+    if "buffer" in compaction:
+        return [] if compaction["buffer"] == LARGE_MODEL_BUFFER else [
+            f"kept your compaction.buffer {compaction['buffer']}"]
+    compaction["buffer"] = LARGE_MODEL_BUFFER
+    return [f"set compaction.buffer to {LARGE_MODEL_BUFFER}: 1M-token models now compact near 250k"]
+
+
+def merge_config(config_dir, package_file, dry_run=False, compact=False):
     config_dir = Path(config_dir)
     package = json.loads(Path(package_file).read_text(encoding="utf-8"))
     target, others = pick_config(config_dir)
@@ -184,6 +200,8 @@ def merge_config(config_dir, package_file, dry_run=False):
     else:
         config = {"$schema": "https://opencode.ai/config.json"}
     notes += merge(config, package)
+    if compact:
+        notes += compact_large_models(config)
     text = json.dumps(config, indent=indent_of(original) if original.strip() else 2, ensure_ascii=False) + "\n"
     json.loads(text)
     if dry_run:
@@ -322,8 +340,8 @@ def rewrite_paths(config_dir, files):
 
 
 def main(argv):
-    if len(argv) in (3, 4) and argv[0] == "merge-config" and argv[3:] in ([], ["--dry-run"]):
-        merge_config(argv[1], argv[2], dry_run=argv[3:] == ["--dry-run"])
+    if len(argv) >= 3 and argv[0] == "merge-config" and set(argv[3:]) <= {"--dry-run", "--compact-large-models"}:
+        merge_config(argv[1], argv[2], dry_run="--dry-run" in argv[3:], compact="--compact-large-models" in argv[3:])
     elif argv and argv[0] == "init-model-routing":
         options = argv[1:]
         flags = [arg for arg in options if arg in ("--enable", "--dry-run")]

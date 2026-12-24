@@ -127,6 +127,32 @@ Existing Implementer and Reviewer sessions are still reused by the workflow; no 
 - To turn routing off, set `"enabled": false` in the routing config. To remove the routing config, delete `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`.
 - Upgrades preserve your routing preferences. Uninstall restores the OpenCode config directory backup and leaves the routing config file in place; delete that file if you do not want it kept.
 
+## Compaction on large-window models
+
+OpenCode compacts a session when a request nears the model's input limit minus a 15% reserve, so a 1M-token model carries up to 850k before it compacts, and every later step pays for that context again. `install.sh --compact-large-models` sets `compaction.buffer` to 750000 in your OpenCode config, unless you already set one:
+
+- A model with a 1M limit compacts near 250k.
+- Models with a limit of 750k or less keep OpenCode's default.
+- A limit just above 750k compacts very early (limit minus 750k), so check your models before enabling it.
+
+It is off by default, and a later install without the flag leaves it in place. To undo it, remove `compaction.buffer`. Compaction summarises older history, so an agent may have to read something again. Savings have not been measured.
+
+## Usage report
+
+`scripts/opencode-parallel-usage` reports what your sessions used: steps, uncached, cached and output tokens, estimated cost, cache misses on large contexts, compactions and guard refusals, by role, model and parent session.
+
+```sh
+~/.config/opencode/scripts/opencode-parallel-usage [--days N] [--json | --csv]
+```
+
+It reads OpenCode's database read-only, runs no inference and stores nothing, so there is nothing to disable or clean up. Its output holds session and project identifiers and counts, never prompts, titles, paths or tool inputs.
+
+- The window (30 days by default, `--days 0` for all) applies to when each step ran.
+- Cost is an estimate from the list prices in OpenCode's model catalog, including fast modes but without tiered pricing. Steps on models the catalog does not price are counted separately.
+- Compaction calls count toward tokens and cost, not steps.
+- "cold" counts steps after a session's first that read over 50,000 uncached tokens and more than they read from cache.
+- A step records only its latest retry, so retried attempts are undercounted and carry no tokens. Subscription allowance and provider request identifiers are not in the database.
+
 ## Requirements
 
 - OpenCode 2.x
@@ -150,7 +176,7 @@ Upgrading from 1.4.0: run the new `install.sh`. The installer keeps the existing
 What the installer does to `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`):
 
 - **Backs it up.** The first install copies the whole directory to `~/.local/share/opencode-parallel-workflow/backup/`. Running the installer again, for example to upgrade, refreshes the workflow files and keeps that first backup.
-- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `lib/quota-failure.mjs`, `lib/go-usage.mjs`, `scripts/opencode-parallel-launch` and `scripts/opencode-parallel-routing`.
+- **Adds files:** `agents/orchestrator.md`, `agents/implementer.md`, `agents/reviewer.md`, `agents/scribe.md`, `plugins/subagent-guard.js`, `plugins/parallel-model-routing.js`, `scripts/opencode-parallel`, `scripts/opencode-bounded`, `lib/model_routing.py`, `lib/quota-failure.mjs`, `lib/go-usage.mjs`, `scripts/opencode-parallel-launch`, `scripts/opencode-parallel-routing`, `scripts/opencode-parallel-usage` and `lib/usage_report.py`.
 - **Creates the routing config** at `${XDG_CONFIG_HOME:-$HOME/.config}/opencode-parallel-workflow/model-routing.json`, with routing enabled by default for new installs; `--enable-model-routing` sets `"enabled": true` on an existing config. An existing routing config is preserved on reinstall or upgrade. Uninstall leaves this file in place.
 - **Adds a section to `AGENTS.md`**, between `opencode-parallel-workflow` markers. The rest of the file is kept. Among its rules: subagents skip a project's per-session routines (a start-of-session briefing, reading a roadmap or worklog), because the orchestrator's request already carries what they need; they still follow the project's coding, testing and Git rules.
 - **Edits `opencode.json` or `opencode.jsonc`:**
@@ -194,6 +220,8 @@ Unit tests for model routing live in `tests/test_model_routing.py`:
 
 ```sh
 python3 -I tests/test_model_routing.py
+python3 -I tests/test_usage_report.py
+python3 -I tests/test_bench.py     # benchmark tasks check what they claim
 ```
 
 Credit-recovery unit tests and an isolated OpenCode integration test (requires

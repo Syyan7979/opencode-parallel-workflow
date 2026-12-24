@@ -11,13 +11,14 @@ BACKUP_DIR="$STATE_DIR/backup"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 MODEL_ROUTING_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$NAME"
 MODEL_ROUTING_FILE="$MODEL_ROUTING_DIR/model-routing.json"
-FILES=(lib/quota-failure.mjs lib/go-usage.mjs agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py)
+FILES=(lib/quota-failure.mjs lib/go-usage.mjs agents/orchestrator.md agents/implementer.md agents/reviewer.md agents/scribe.md plugins/subagent-guard.js plugins/parallel-model-routing.js scripts/opencode-parallel scripts/opencode-bounded scripts/opencode-parallel-launch scripts/opencode-parallel-routing lib/model_routing.py scripts/opencode-parallel-usage lib/usage_report.py)
 ASSUME_YES=0
 ENABLE_MODEL_ROUTING=0
+COMPACT_FLAGS=()
 
 usage() {
   cat <<EOF
-Usage: ./install.sh [--yes] [--enable-model-routing]
+Usage: ./install.sh [--yes] [--enable-model-routing] [--compact-large-models]
 
 Installs the parallel orchestrator workflow $VERSION into $CONFIG_DIR.
 The first install backs up that whole directory to $BACKUP_DIR;
@@ -28,6 +29,9 @@ $STATE_DIR/uninstall.sh puts the backup back.
               enable model routing in the workflow routing config; creates it with
               recommended defaults if missing, or sets enabled true if an existing
               config is present while preserving its preferences
+  --compact-large-models
+              set compaction.buffer to 750000 unless you have set one, so models with a
+              1M-token input limit compact near 250k instead of 850k
   -h, --help  show this help
 EOF
 }
@@ -40,6 +44,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -y|--yes) ASSUME_YES=1 ;;
     --enable-model-routing) ENABLE_MODEL_ROUTING=1 ;;
+    --compact-large-models) COMPACT_FLAGS=(--compact-large-models) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -93,7 +98,7 @@ fi
 # Check that the config parses and merges and that the routing config can be initialized
 # before anything is copied or changed.
 if [ "$EXISTED" = 1 ]; then
-  CONFIG_FILE="$(helper merge-config "$CONFIG_REAL" "$PKG_DIR/files/config.json" --dry-run | sed -n 's/^config //p')" \
+  CONFIG_FILE="$(helper merge-config "$CONFIG_REAL" "$PKG_DIR/files/config.json" --dry-run ${COMPACT_FLAGS[@]+"${COMPACT_FLAGS[@]}"} | sed -n 's/^config //p')" \
     || die "nothing was changed"
 else
   CONFIG_FILE="$CONFIG_REAL/opencode.json"
@@ -148,7 +153,7 @@ cp "$PKG_DIR/README.md" "$STATE_DIR/README.md" 2>/dev/null || true
 trap 'say "install: stopped before finishing. Your original config is in $BACKUP_DIR; restore it with $STATE_DIR/uninstall.sh" >&2' ERR
 
 mkdir -p "$CONFIG_REAL/agents" "$CONFIG_REAL/plugins" "$CONFIG_REAL/scripts" "$CONFIG_REAL/lib"
-NOTES="$(helper merge-config "$CONFIG_REAL" "$PKG_DIR/files/config.json")"
+NOTES="$(helper merge-config "$CONFIG_REAL" "$PKG_DIR/files/config.json" ${COMPACT_FLAGS[@]+"${COMPACT_FLAGS[@]}"})"
 
 REPLACED=()
 for rel in "${FILES[@]}"; do
@@ -158,7 +163,8 @@ for rel in "${FILES[@]}"; do
   cp "$PKG_DIR/files/$rel" "$CONFIG_REAL/$rel"
 done
 chmod 755 "$CONFIG_REAL/scripts/opencode-parallel" "$CONFIG_REAL/scripts/opencode-bounded" \
-  "$CONFIG_REAL/scripts/opencode-parallel-launch" "$CONFIG_REAL/scripts/opencode-parallel-routing"
+  "$CONFIG_REAL/scripts/opencode-parallel-launch" "$CONFIG_REAL/scripts/opencode-parallel-routing" \
+  "$CONFIG_REAL/scripts/opencode-parallel-usage"
 
 ROUTING_FLAGS=()
 if [ "$ENABLE_MODEL_ROUTING" = 1 ]; then ROUTING_FLAGS+=(--enable); fi
