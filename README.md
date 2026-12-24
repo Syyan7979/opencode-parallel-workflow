@@ -161,10 +161,10 @@ It reads OpenCode's database read-only, runs no inference and stores nothing, so
 
 ## Install
 
-Download `opencode-parallel-workflow-v1.4.3.zip` from [Releases](../../releases), then:
+Download `opencode-parallel-workflow-v1.5.0.zip` from [Releases](../../releases), then:
 
 ```sh
-unzip opencode-parallel-workflow-v1.4.3.zip
+unzip opencode-parallel-workflow-v1.5.0.zip
 cd opencode-parallel-workflow
 ./install.sh
 ```

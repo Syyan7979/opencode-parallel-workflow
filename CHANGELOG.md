@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 (2026-12-24)
+
+- New: `scripts/opencode-parallel-usage` reports tokens, estimated cost, cache misses on large contexts, compactions and guard refusals by role, model and parent session. It reads OpenCode's database read-only and runs no inference.
+- New, opt-in: `install.sh --compact-large-models` makes models with a 1M-token input limit compact near 250k instead of 850k. Savings are not measured.
+- Changed: agents are asked to make independent tool calls together. In three runs of each benchmark task on DeepSeek V4.1 Flash High, all 18 runs passed on both versions; requests went from 363 to 314 in total and estimated cost from $0.18 to $0.16. Tool calls per request barely moved (0.96 to 1.01) and run-to-run spread was large, so this does not show that the instruction caused the drop.
+- New: benchmark tasks and a runner with a cost limit in `bench/`.
+- Known: the orchestrator prompt is over its 1,500-word target (since 1.4.2).
+- Upgrading: run the new `install.sh`, then restart OpenCode once no session is running.
+
 ## 1.4.3 (2026-12-20)
 
 - Fixed OpenCode Go weekly, rolling and monthly usage-limit failures (`provider.go-limit`). Routing now checks the connected Go account's usage before selecting Go, fails safely to the next preference if a meter is limited or unknown, and rechecks approximately every five minutes without paid inference. Once all Go meters report available, new subagents select Go again. A later follow-up to an idle child using one of the configured preferences also updates that child's selected model; explicit model overrides and unrelated models are preserved.
